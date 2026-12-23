@@ -30,6 +30,21 @@ export function classifyPersistError(err: unknown): PersistErrorClass {
   return 'retry';
 }
 
+// Drizzle's error message embeds the query's bound parameters, so only our own codes are logged.
+export function jobFailureFields(err: unknown): { reason: string; code?: string } {
+  if (err instanceof UnrecoverableError) return { reason: err.message };
+  const { code } = pgErrorOf(err);
+  return { reason: classifyPersistError(err), ...(typeof code === 'string' ? { code } : {}) };
+}
+
+export function logJobFailure(logger: Pick<Logger, 'warn'>) {
+  return (job: Pick<Job<TivePayload>, 'id' | 'data'> | undefined, err: unknown): void =>
+    logger.warn(
+      { job_id: job?.id, device_imei: job?.data.DeviceId, timestamp: job?.data.EntryTimeEpoch, err: jobFailureFields(err) },
+      'job failed',
+    );
+}
+
 export interface ProcessorDeps {
   db: Db;
   logger: Pick<Logger, 'info' | 'error'>;

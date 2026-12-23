@@ -1,15 +1,15 @@
 import type { NewLocationRow, NewSensorRow } from '../db/schema.js';
 import type { LocationSource, PaxafeLocation, PaxafeSensor, TivePayload } from './types.js';
 
-const LOCATION_SOURCES: Record<string, LocationSource> = {
-  gps: 'GPS',
-  wifi: 'WiFi',
-  cell: 'Cellular',
-};
+const LOCATION_SOURCES = new Map<string, LocationSource>([
+  ['gps', 'GPS'],
+  ['wifi', 'WiFi'],
+  ['cell', 'Cellular'],
+]);
 
 export function normalizeLocationSource(raw: unknown): LocationSource | null {
   if (typeof raw !== 'string') return null;
-  return LOCATION_SOURCES[raw.trim().toLowerCase()] ?? null;
+  return LOCATION_SOURCES.get(raw.trim().toLowerCase()) ?? null;
 }
 
 export function toPaxafe(payload: TivePayload): { sensor: PaxafeSensor; location: PaxafeLocation } {

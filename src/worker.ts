@@ -6,7 +6,7 @@ import { loggerOptions } from './lib/logger.js';
 import { onShutdown } from './lib/shutdown.js';
 import { closeValkeyClient, createValkeyClient, waitUntilReady } from './lib/valkey.js';
 import { TIVE_QUEUE } from './queue/tive-queue.js';
-import { createProcessor } from './worker/processor.js';
+import { createProcessor, logJobFailure } from './worker/processor.js';
 import { checkDependencies, startWatchdog } from './worker/watchdog.js';
 
 const STARTUP_CHECK_TIMEOUT_MS = 5000;
@@ -36,12 +36,7 @@ const worker = new Worker(TIVE_QUEUE, createProcessor({ db, logger }), {
   connection,
   concurrency: config.WORKER_CONCURRENCY,
 });
-worker.on('failed', (job, err) =>
-  logger.warn(
-    { job_id: job?.id, device_imei: job?.data.DeviceId, timestamp: job?.data.EntryTimeEpoch, err: { message: err.message } },
-    'job failed',
-  ),
-);
+worker.on('failed', logJobFailure(logger));
 worker.on('error', (err) => logger.error({ err: { message: err.message } }, 'worker error'));
 
 const watchdog = startWatchdog({

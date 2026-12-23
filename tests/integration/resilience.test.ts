@@ -202,6 +202,36 @@ describe('/admin/queues', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-security-policy']).toContain("script-src 'self'");
   });
+
+  it.each([
+    ['no credentials', {}],
+    ['wrong credentials', { authorization: `Basic ${Buffer.from(`${QUEUE_UI_USER}:wrong`).toString('base64')}` }],
+  ])('refuses queue data and job actions with %s', async (_name, headers) => {
+    const data = await testApp.app.inject({ method: 'GET', url: '/admin/queues/api/queues', headers });
+    expect(data.statusCode).toBe(401);
+    const pause = await testApp.app.inject({
+      method: 'PUT',
+      url: `/admin/queues/api/queues/${testApp.queueName}/pause`,
+      headers,
+    });
+    expect(pause.statusCode).toBe(401);
+    expect(await testApp.app.clients.queue.isPaused()).toBe(false);
+  });
+
+  it('serves queue data and applies a job action with credentials', async () => {
+    const authorization = `Basic ${Buffer.from(`${QUEUE_UI_USER}:${QUEUE_UI_PASSWORD}`).toString('base64')}`;
+    const data = await testApp.app.inject({ method: 'GET', url: '/admin/queues/api/queues', headers: { authorization } });
+    expect(data.statusCode).toBe(200);
+    expect(data.json().queues.map((queue: { name: string }) => queue.name)).toContain(testApp.queueName);
+
+    const pause = await testApp.app.inject({
+      method: 'PUT',
+      url: `/admin/queues/api/queues/${testApp.queueName}/pause`,
+      headers: { authorization },
+    });
+    expect(pause.statusCode).toBe(200);
+    expect(await testApp.app.clients.queue.isPaused()).toBe(true);
+  });
 });
 
 describe('/admin/queues attempt limit', () => {

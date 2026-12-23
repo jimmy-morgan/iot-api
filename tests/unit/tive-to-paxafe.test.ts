@@ -118,6 +118,8 @@ describe('normalizeLocationSource', () => {
     ['wifi', 'WiFi'],
     ['Cell', 'Cellular'],
     ['satellite', null],
+    ['constructor', null],
+    ['__proto__', null],
     [undefined, null],
     [null, null],
     [42, null],

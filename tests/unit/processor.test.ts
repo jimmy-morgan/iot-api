@@ -1,9 +1,12 @@
+import { Writable } from 'node:stream';
 import { UnrecoverableError } from 'bullmq';
 import { DrizzleQueryError } from 'drizzle-orm';
+import { pino } from 'pino';
 import { describe, expect, it, vi } from 'vitest';
 import type { Db } from '../../src/db/client.js';
+import { loggerOptions } from '../../src/lib/logger.js';
 import type { TivePayload } from '../../src/transform/types.js';
-import { classifyPersistError, createProcessor } from '../../src/worker/processor.js';
+import { classifyPersistError, createProcessor, logJobFailure } from '../../src/worker/processor.js';
 import { uniquePayload } from '../fixtures/duplicates.js';
 
 function pgError(code: string, constraint?: string) {
@@ -66,5 +69,38 @@ describe('processor', () => {
     } as unknown as Db;
     const process = createProcessor({ db: failingDb, logger });
     await expect(process({ id: 'job-3', data: uniquePayload() })).resolves.toEqual({ status: 'duplicate' });
+  });
+});
+
+describe('logJobFailure', () => {
+  function capture() {
+    const lines: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(chunk.toString());
+        done();
+      },
+    });
+    return { lines, logger: pino(loggerOptions('info'), stream) };
+  }
+  const job = { id: 'job-9', data: uniquePayload() };
+
+  it('logs a retryable Drizzle failure without its bound reading values', () => {
+    const { lines, logger } = capture();
+    const markers = ['MARKER-LAT-12.3456', 'MARKER-ADDRESS-Main-St'];
+    const err = new DrizzleQueryError('insert into "paxafe_locations" values ($1, $2)', markers, pgError('40001'));
+    expect(err.message).toContain(markers[0]);
+
+    logJobFailure(logger)(job, err);
+
+    for (const marker of markers) expect(lines[0]).not.toContain(marker);
+    expect(lines[0]).not.toContain('Failed query');
+    expect(JSON.parse(lines[0]!).err).toEqual({ reason: 'retry', code: '40001' });
+  });
+
+  it('logs the reason of an unrecoverable failure', () => {
+    const { lines, logger } = capture();
+    logJobFailure(logger)(job, new UnrecoverableError('paxafe_validation_failed'));
+    expect(JSON.parse(lines[0]!)).toMatchObject({ job_id: 'job-9', err: { reason: 'paxafe_validation_failed' } });
   });
 });
