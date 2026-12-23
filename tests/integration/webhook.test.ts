@@ -51,6 +51,7 @@ describe('POST /api/webhook/tive', () => {
       ['malformed JSON', '{"DeviceId":'],
       ['an empty body', ''],
       ['a fractional WifiAccessPointUsedCount', withLocation({ WifiAccessPointUsedCount: 0.4 })],
+      ['a WifiAccessPointUsedCount above the integer column', withLocation({ WifiAccessPointUsedCount: 2147483648 })],
       ['a seconds EntryTimeEpoch', { ...uniquePayload(), EntryTimeEpoch: 1739561246 }],
       ['a string where a number is expected', { ...uniquePayload(), Temperature: { Celsius: '10.5' } }],
       ['a missing DeviceId', { ...uniquePayload(), DeviceId: undefined }],
@@ -73,6 +74,11 @@ describe('POST /api/webhook/tive', () => {
     it('accepts fractional accuracy and battery readings', async () => {
       const payload = { ...withLocation({ Accuracy: { Meters: 0.4 } }), Battery: { Percentage: 87.5 } };
       const response = await post(payload);
+      expect(response.statusCode).toBe(202);
+    });
+
+    it('accepts the largest WifiAccessPointUsedCount the integer column holds', async () => {
+      const response = await post(withLocation({ WifiAccessPointUsedCount: 2147483647 }));
       expect(response.statusCode).toBe(202);
     });
 

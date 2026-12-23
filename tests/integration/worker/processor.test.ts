@@ -136,6 +136,21 @@ describe('worker processor with PostgreSQL', () => {
     expect(locations[0]).toMatchObject({ locationAccuracy: 0.4, batteryLevel: 87.5 });
   });
 
+  it('stores the largest Wi-Fi count the integer column holds', async () => {
+    const base = uniquePayload();
+    const payload = { ...base, Location: { ...base.Location, WifiAccessPointUsedCount: 2147483647 } };
+    await processPayload(payload);
+    const { locations } = await rowsFor(payload);
+    expect(locations[0]).toMatchObject({ wifiAccessPoints: 2147483647 });
+  });
+
+  it('fails unrecoverably on a Wi-Fi count beyond the integer column, before touching the database', async () => {
+    const base = uniquePayload();
+    const payload = { ...base, Location: { ...base.Location, WifiAccessPointUsedCount: 2147483648 } };
+    await expect(processPayload(payload)).rejects.toThrow(new UnrecoverableError('paxafe_validation_failed'));
+    await expectNoRows(payload);
+  });
+
   it('refuses a row without device_id', async () => {
     await expect(
       db.execute(

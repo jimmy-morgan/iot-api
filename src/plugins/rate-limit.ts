@@ -28,15 +28,21 @@ function hasClientErrorStatus(err: unknown): boolean {
 }
 
 export function webhookRateLimitHook(fastify: FastifyInstance) {
-  const inner = fastify.rateLimit({
-    // Only a valid key gets its own bucket; wrong keys share the caller's IP bucket.
-    keyGenerator: (request: FastifyRequest) =>
-      request.authenticated && request.apiKeyDigest
-        ? `key:${request.apiKeyDigest.toString('hex')}`
-        : `ip:${request.ip}`,
-  });
+  // Only a valid key gets its own bucket; wrong keys share the caller's IP bucket.
+  return rateLimitHook(fastify, (request) =>
+    request.authenticated && request.apiKeyDigest ? `key:${request.apiKeyDigest.toString('hex')}` : `ip:${request.ip}`,
+  );
+}
 
-  return async function webhookRateLimit(request: FastifyRequest, reply: FastifyReply) {
+// Runs before Basic auth, so every dashboard request, including a password guess, spends the caller's IP bucket.
+export function queueUiRateLimitHook(fastify: FastifyInstance) {
+  return rateLimitHook(fastify, (request) => `queue-ui-ip:${request.ip}`);
+}
+
+function rateLimitHook(fastify: FastifyInstance, keyGenerator: (request: FastifyRequest) => string) {
+  const inner = fastify.rateLimit({ keyGenerator });
+
+  return async function rateLimit(request: FastifyRequest, reply: FastifyReply) {
     try {
       await inner.call(fastify, request, reply);
     } catch (err) {

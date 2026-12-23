@@ -203,3 +203,70 @@ describe('/admin/queues', () => {
     expect(response.headers['content-security-policy']).toContain("script-src 'self'");
   });
 });
+
+describe('/admin/queues attempt limit', () => {
+  const basic = (password: string) => ({
+    authorization: `Basic ${Buffer.from(`${QUEUE_UI_USER}:${password}`).toString('base64')}`,
+  });
+  let testApp: TestApp;
+  beforeEach(async () => {
+    testApp = await buildTestApp({ QUEUE_UI_ENABLED: 'true', RATE_LIMIT_MAX: String(RATE_LIMIT_MAX) });
+  });
+  afterEach(async () => {
+    await testApp.cleanup();
+  });
+
+  it('limits wrong-password attempts with 429 before checking credentials', async () => {
+    for (let i = 0; i < RATE_LIMIT_MAX; i++) {
+      const response = await testApp.app.inject({ method: 'GET', url: '/admin/queues', headers: basic(`wrong-${i}`) });
+      expect(response.statusCode).toBe(401);
+    }
+    expectRateLimited(
+      await testApp.app.inject({ method: 'GET', url: '/admin/queues', headers: basic(QUEUE_UI_PASSWORD) }),
+    );
+  });
+
+  it('serves authenticated requests within the limit', async () => {
+    const response = await testApp.app.inject({ method: 'GET', url: '/admin/queues', headers: basic(QUEUE_UI_PASSWORD) });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['x-ratelimit-remaining']).toBe(String(RATE_LIMIT_MAX - 1));
+  });
+
+  it('keeps its bucket apart from the webhook and leaves health unlimited', async () => {
+    for (let i = 0; i < RATE_LIMIT_MAX; i++) {
+      await testApp.app.inject({ method: 'GET', url: '/admin/queues', headers: basic('wrong') });
+    }
+    const webhook = await testApp.app.inject({
+      method: 'POST',
+      url: URL,
+      headers: { 'content-type': 'application/json' },
+      payload: '{}',
+    });
+    expect(webhook.statusCode).toBe(401);
+    expect((await testApp.app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
+  });
+});
+
+describe('/admin/queues when disabled', () => {
+  let testApp: TestApp;
+  beforeAll(async () => {
+    testApp = await buildTestApp({ QUEUE_UI_ENABLED: 'false' });
+  });
+  afterAll(async () => {
+    await testApp.cleanup();
+  });
+
+  it.each(['/admin/queues', '/admin/queues/api/queues'])('does not serve %s, even with credentials', async (url) => {
+    const authorization = `Basic ${Buffer.from(`${QUEUE_UI_USER}:${QUEUE_UI_PASSWORD}`).toString('base64')}`;
+    const response = await testApp.app.inject({ method: 'GET', url, headers: { authorization } });
+    expect(response.statusCode).toBe(404);
+  });
+
+  it('does not accept administrative job actions', async () => {
+    const response = await testApp.app.inject({
+      method: 'PUT',
+      url: `/admin/queues/api/queues/${testApp.queueName}/retry/failed`,
+    });
+    expect(response.statusCode).toBe(404);
+  });
+});

@@ -81,7 +81,7 @@ Each integration test file uses its own queue name and rate-limit namespace and 
 | Status | Body | When |
 |---|---|---|
 | 202 | `{ "status": "accepted", "job_id": "tive-<64 hex>" }` | Queued, already queued, a failed job requeued, or an already completed job (no-op) |
-| 400 | `{ "error": "validation_failed", "message": "..." }` | Schema violation, array body, malformed or empty JSON, missing or empty `DeviceId`/`DeviceName`, `EntryTimeEpoch` below 1e12 (seconds instead of milliseconds), missing or out-of-range coordinates, fractional `WifiAccessPointUsedCount` |
+| 400 | `{ "error": "validation_failed", "message": "..." }` | Schema violation, array body, malformed or empty JSON, missing or empty `DeviceId`/`DeviceName`, `EntryTimeEpoch` below 1e12 (seconds instead of milliseconds), missing or out-of-range coordinates, fractional, negative or above-2147483647 `WifiAccessPointUsedCount` (the `integer` column's range) |
 | 401 | `{ "error": "unauthorized" }` | Key missing, wrong or repeated |
 | 413 | `{ "error": "payload_too_large" }` | Body over 1 MB |
 | 415 | `{ "error": "unsupported_media_type" }` | Media type other than `application/json` (parameters such as `charset` and letter case are ignored), or no `Content-Type` |
@@ -95,7 +95,7 @@ Checks run in this order, all before the body is read: API key, rate limit, 401 
 
 ### Bull Board
 
-With `QUEUE_UI_ENABLED=true` (the default in `.env.example` and compose) the queue dashboard is served at `http://localhost:3000/admin/queues` behind HTTP Basic auth (`QUEUE_UI_USER` / `QUEUE_UI_PASSWORD`). The API refuses to start if the UI is enabled without both. It can retry and delete jobs, so treat it as an admin surface and leave it disabled outside local development unless it sits behind your own access controls.
+With `QUEUE_UI_ENABLED=true` (the default in `.env.example` and compose) the queue dashboard is served at `http://localhost:3000/admin/queues` behind HTTP Basic auth (`QUEUE_UI_USER` / `QUEUE_UI_PASSWORD`). The API refuses to start if the UI is enabled without both. It can retry and delete jobs, so treat it as an admin surface and leave it disabled outside local development unless it sits behind your own access controls. Every dashboard request, including a wrong password, counts against a per-IP bucket (`RATE_LIMIT_MAX` per `RATE_LIMIT_WINDOW_MS`, separate from the webhook's) checked before Basic auth, so password guessing is answered with 429.
 
 ## Data model
 

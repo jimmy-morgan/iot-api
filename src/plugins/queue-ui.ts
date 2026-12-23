@@ -2,9 +2,11 @@ import fastifyBasicAuth from '@fastify/basic-auth';
 import { createBullBoard } from '@bull-board/api';
 import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 import { FastifyAdapter } from '@bull-board/fastify';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyError, FastifyInstance } from 'fastify';
 import { digestEquals, sha256 } from '../lib/crypto.js';
+import { errorHandler } from '../lib/errors.js';
 import type { TiveQueue } from '../queue/tive-queue.js';
+import { queueUiRateLimitHook } from './rate-limit.js';
 
 export const QUEUE_UI_PATH = '/admin/queues';
 
@@ -39,6 +41,15 @@ export async function queueUi(fastify: FastifyInstance, options: QueueUiOptions)
       const passwordMatches = digestEquals(sha256(password), expectedPassword);
       if (!(userMatches && passwordMatches)) throw new Error('invalid credentials');
     },
+  });
+  const rateLimit = queueUiRateLimitHook(fastify);
+  // Bull Board's routes carry their own error handler, which would replace the contract's 429 and 503 bodies.
+  fastify.addHook('onRequest', async (request, reply) => {
+    try {
+      return await rateLimit(request, reply);
+    } catch (err) {
+      return errorHandler(err as FastifyError, request, reply);
+    }
   });
   fastify.addHook('onRequest', fastify.basicAuth);
   fastify.addHook('onSend', async (_request, reply) => {

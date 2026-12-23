@@ -32,6 +32,8 @@ describe('Tive validator', () => {
     ['longitude above 180', (p) => ({ ...p, Location: { ...p.Location, Longitude: 180.1 } })],
     ['longitude below -180', (p) => ({ ...p, Location: { ...p.Location, Longitude: -180.1 } })],
     ['fractional WifiAccessPointUsedCount', (p) => ({ ...p, Location: { ...p.Location, WifiAccessPointUsedCount: 0.4 } })],
+    ['WifiAccessPointUsedCount above the integer column', (p) => ({ ...p, Location: { ...p.Location, WifiAccessPointUsedCount: 2147483648 } })],
+    ['negative WifiAccessPointUsedCount', (p) => ({ ...p, Location: { ...p.Location, WifiAccessPointUsedCount: -1 } })],
     ['string Accuracy.Meters', (p) => ({ ...p, Location: { ...p.Location, Accuracy: { Meters: '0.4' } } })],
     ['array body', (p) => [p]],
   ])('rejects %s', (_name, mutate) => {
@@ -55,6 +57,11 @@ describe('Tive validator', () => {
 
   it('accepts a missing Battery.Percentage', () => {
     expect(validateTive({ ...valid(), Battery: {} })).toBe(true);
+  });
+
+  it.each([0, 2147483647, null])('accepts WifiAccessPointUsedCount of %j', (count) => {
+    const payload = valid();
+    expect(validateTive({ ...payload, Location: { ...payload.Location, WifiAccessPointUsedCount: count } })).toBe(true);
   });
 
   it('accepts zero coordinates', () => {
@@ -83,6 +90,12 @@ describe('PAXAFE location validator', () => {
 
   it('keeps wifi_access_points an integer', () => {
     expect(validateLocation({ ...location(), wifi_access_points: 2.5 })).toBe(false);
+  });
+
+  it('keeps wifi_access_points within the integer column', () => {
+    expect(validateLocation({ ...location(), wifi_access_points: 2147483647 })).toBe(true);
+    expect(validateLocation({ ...location(), wifi_access_points: 2147483648 })).toBe(false);
+    expect(validateLocation({ ...location(), wifi_access_points: -1 })).toBe(false);
   });
 
   it('leaves the committed PX location schema unchanged', () => {

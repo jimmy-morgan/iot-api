@@ -1,4 +1,4 @@
-import { createAjv, loadSchema } from './ajv.js';
+import { createAjv, loadSchema, WIFI_ACCESS_POINT_COUNT } from './ajv.js';
 import { widenToNumber } from './widen.js';
 
 const vendorSchema = loadSchema('tive-incoming-schema.json');
@@ -22,7 +22,7 @@ const overlay = {
       properties: {
         Latitude: { type: 'number', minimum: -90, maximum: 90 },
         Longitude: { type: 'number', minimum: -180, maximum: 180 },
-        WifiAccessPointUsedCount: { type: ['integer', 'null'] },
+        WifiAccessPointUsedCount: { type: ['integer', 'null'], ...WIFI_ACCESS_POINT_COUNT },
       },
     },
   },

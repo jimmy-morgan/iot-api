@@ -1,4 +1,4 @@
-import { createAjv, loadSchema } from './ajv.js';
+import { createAjv, loadSchema, WIFI_ACCESS_POINT_COUNT } from './ajv.js';
 import { widenToNumber } from './widen.js';
 
 const sensorSchema = loadSchema('px-sensor-schema.json');
@@ -9,5 +9,10 @@ const locationSchema = [['location_accuracy'], ['battery_level']].reduce(
   loadSchema('px-location-schema.json'),
 );
 
+const locationAjv = createAjv(locationSchema);
+locationAjv.addSchema(locationSchema, 'px-location');
+
 export const validateSensor = createAjv(sensorSchema).compile(sensorSchema);
-export const validateLocation = createAjv(locationSchema).compile(locationSchema);
+export const validateLocation = locationAjv.compile({
+  allOf: [{ $ref: 'px-location' }, { properties: { wifi_access_points: WIFI_ACCESS_POINT_COUNT } }],
+});
