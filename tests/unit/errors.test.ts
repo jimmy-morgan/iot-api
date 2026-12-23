@@ -1,0 +1,67 @@
+import Fastify from 'fastify';
+import { MaxRetriesPerRequestError, ReplyError } from 'ioredis';
+import { describe, expect, it } from 'vitest';
+import { errorHandler, isValkeyUnavailable, RateLimitedError } from '../../src/lib/errors.js';
+
+function socketError(code: string) {
+  return Object.assign(new Error(`connect ${code}`), { code });
+}
+
+describe('isValkeyUnavailable', () => {
+  it.each([
+    ['max retries', new MaxRetriesPerRequestError(1)],
+    ['closed connection', new Error('Connection is closed.')],
+    ['command timeout', new Error('Command timed out')],
+    ['offline queue', new Error("Stream isn't writeable and enableOfflineQueue options is false")],
+    ...['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN'].map(
+      (code) => [code, socketError(code)] as [string, Error],
+    ),
+    ['OOM reply', new ReplyError("OOM command not allowed when used memory > 'maxmemory'.")],
+    ['LOADING reply', new ReplyError('LOADING Redis is loading the dataset in memory')],
+  ])('is true for %s', (_name, err) => {
+    expect(isValkeyUnavailable(err)).toBe(true);
+  });
+
+  it.each([
+    ['TypeError', new TypeError('x is not a function')],
+    ['plain error', new Error('boom')],
+    ['non-error', 'Connection is closed.'],
+  ])('is false for %s', (_name, err) => {
+    expect(isValkeyUnavailable(err)).toBe(false);
+  });
+});
+
+describe('errorHandler', () => {
+  async function respondWith(err: unknown, headers: Record<string, string> = {}) {
+    const app = Fastify();
+    app.setErrorHandler(errorHandler);
+    app.get('/', async (_request, reply) => {
+      reply.headers(headers);
+      throw err;
+    });
+    return app.inject({ method: 'GET', url: '/' });
+  }
+
+  it('sends a rate-limit error as 429 with the exact body and keeps existing headers', async () => {
+    const response = await respondWith(new RateLimitedError(429, 30), { 'retry-after': '30', 'x-ratelimit-limit': '100' });
+    expect(response.statusCode).toBe(429);
+    expect(response.json()).toEqual({ error: 'rate_limited', retry_after_seconds: 30 });
+    expect(response.headers['retry-after']).toBe('30');
+    expect(response.headers['x-ratelimit-limit']).toBe('100');
+  });
+
+  it('keeps the status of other client errors', async () => {
+    const response = await respondWith(Object.assign(new Error('nope'), { statusCode: 401 }), {
+      'www-authenticate': 'Basic realm="x"',
+    });
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toEqual({ error: 'unauthorized' });
+    expect(response.headers['www-authenticate']).toBe('Basic realm="x"');
+  });
+
+  it('sends an error object without a statusCode as a 500', async () => {
+    const response = await respondWith({ error: 'rate_limited' });
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({ error: 'internal_error' });
+  });
+});
