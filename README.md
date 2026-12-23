@@ -33,6 +33,8 @@ npm start            # API
 npm run worker       # worker, in another terminal
 ```
 
+`npm run build` only transpiles `src/` to `dist/` with esbuild, which keeps it fast and light on memory; `npm run typecheck` does the type checking.
+
 ### Configuration
 
 All variables are listed in `.env.example`. Each process requires only its own:

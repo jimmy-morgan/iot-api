@@ -7,7 +7,7 @@
     "node": ">=26"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "esbuild \"src/**/*.ts\" --outdir=dist --outbase=src --platform=node --format=esm --target=node26 --sourcemap",
     "dev": "node --watch --env-file-if-exists=.env dist/server.js",
     "start": "node --env-file-if-exists=.env dist/server.js",
     "worker": "node --env-file-if-exists=.env dist/worker.js",
@@ -40,6 +40,7 @@
     "@types/node": "26.6.12",
     "@types/pg": "8.23.1",
     "drizzle-kit": "0.31.11",
+    "esbuild": "0.28.2",
     "eslint": "10.17.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.77.0",
