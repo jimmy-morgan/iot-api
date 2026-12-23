@@ -48,6 +48,10 @@ describe('loadApiConfig', () => {
     expect(Object.isFrozen(config)).toBe(true);
   });
 
+  it('defaults VALKEY_URL to the local Valkey', () => {
+    expect(loadApiConfig({ ...api, VALKEY_URL: undefined }).VALKEY_URL).toBe('redis://localhost:6379');
+  });
+
   it.each([
     ['false', false],
     [undefined, false],

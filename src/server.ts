@@ -1,7 +1,11 @@
+import { existsSync } from 'node:fs';
 import { buildApp } from './app.js';
 import { ConfigError, loadApiConfig } from './config/env.js';
 import { onShutdown } from './lib/shutdown.js';
 import { waitUntilReady } from './lib/valkey.js';
+
+// Covers a bare `node dist/server.js` too; variables already set in the environment win.
+if (existsSync('.env')) process.loadEnvFile('.env');
 
 try {
   const config = loadApiConfig();

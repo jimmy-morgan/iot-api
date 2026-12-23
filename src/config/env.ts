@@ -56,7 +56,7 @@ const baseShape = {
 };
 
 const valkeyShape = {
-  VALKEY_URL: valkeyUrl,
+  VALKEY_URL: valkeyUrl.default('redis://localhost:6379'),
   VALKEY_PASSWORD: nonBlank,
   VALKEY_CONNECT_TIMEOUT_MS: integer(1),
 };
