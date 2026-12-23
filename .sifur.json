@@ -3,13 +3,20 @@
     "npm ci",
     "npm run build"
   ],
-  "database": "mysql",
+  "database": "postgres",
+  "cache": "valkey",
   "env": {
     "NODE_ENV": "test",
     "HOST": "0.0.0.0",
     "PORT": "3000",
     "TIVE_API_KEY": "{{SANDBOX_SECRET}}",
-    "LOG_LEVEL": "info"
+    "LOG_LEVEL": "info",
+    "POSTGRES_HOST": "{{DB_HOST}}",
+    "POSTGRES_PORT": "{{DB_PORT}}",
+    "POSTGRES_USER": "{{DB_USER}}",
+    "POSTGRES_PASSWORD": "{{DB_PASSWORD}}",
+    "POSTGRES_DB": "{{DB_DATABASE}}",
+    "POSTGRES_TEST_DB": "{{DB_TEST_DATABASE}}"
   },
   "services": [
     {
