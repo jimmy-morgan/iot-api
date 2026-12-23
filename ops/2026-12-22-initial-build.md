@@ -5,7 +5,7 @@
 The plan's version 10 covers two greenfield repositories, built in release order:
 
 - **api** (`/workspace/iot-api`): a Fastify webhook API (`POST /api/webhook/tive`) that enqueues to BullMQ on Valkey 8.1. A separate worker transforms each job to PAXAFE sensor and location DTOs and persists them to PostgreSQL 18 with Drizzle. This repo also holds the health endpoints, the Bull Board dashboard, Docker Compose, migrations, tests and the README.
-- **sender** (`/workspace/iot-sender`): a Node CLI that posts the sample Tive payloads to the API and prints a summary table.
+- **sender** (`/workspace/iot-sender`): a small public web form (U-1). It shows a few telemetry fields with defaults. On submit, its mock Tive generator builds a full Tive payload from them and posts it to the API, and the page shows the outcome. It replaces the plan's CLI.
 - **console** (`/workspace/iot-console`) is not touched.
 
 All three repositories are empty (only `.git`), so there's no existing example to match. The layout below follows standard Fastify plugin and route conventions and Drizzle's recommended `src/db/schema.ts` and `drizzle/` layout. There is no CLAUDE.md or AGENTS.md. The ticket's provided schema files (`tive-incoming-schema.json`, `px-sensor-schema.json`, `px-location-schema.json`, `sample-tive-payloads.json`) aren't in the workspace either (see A1).
@@ -61,16 +61,19 @@ All three repositories are empty (only `.git`), so there's no existing example t
 
 ### sender (`/workspace/iot-sender`)
 
+The sender is a server-rendered web form, not a CLI (U-1). The browser never talks to the API. It posts the form to the sender's own server, which builds the Tive payload, sends it with the API key held server-side, and renders the result. There is no client-side JavaScript and no frontend build.
+
 | File | What it holds |
 |---|---|
-| `package.json`, `package-lock.json`, `tsconfig.json`, `vitest.config.ts`, `eslint.config.js` | ESM, Node 26, exact-pinned dependencies (`zod`, plus dev dependencies `typescript`, `@types/node`, `vitest`, `eslint`, `typescript-eslint`). Scripts: `build`, `send` (`node --env-file-if-exists=.env dist/cli.js`, so a copied `.env` is read natively and externally set variables win), `test`, `typecheck`, `lint`. `fetch`, `AbortSignal.timeout` and `util.parseArgs` are built in, so there are no HTTP or CLI dependencies. |
-| `data/sample-tive-payloads.json` | The provided samples, committed verbatim. |
-| `src/config.ts` | zod-validated `API_URL` (an `http:` or `https:` URL), `TIVE_API_KEY` (non-empty after trimming) and `REQUEST_TIMEOUT_MS` (matches `^\d+$` and at least 1, so `''` can't become `0`). `loadConfig(env = process.env)` throws a typed `ConfigError` listing variable names only (never values). |
-| `src/payloads.ts` | `loadPayloads(path)` reads the file and returns `{ name, payload }[]` from `.payloads[]`, one per entry's `name` and `payload` (FR-5.5.1; see A9). An unreadable, unparseable or differently shaped file exits 1 with a message. |
-| `src/send.ts` | `sendPayload({ name, payload }, config)` POSTs JSON to `new URL('/api/webhook/tive', API_URL)`, so a trailing slash on `API_URL` can't produce `//api/webhook/tive`, with `x-api-key` and `signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)` (FR-5.5.2). It returns `{ name, outcome, status?, jobId?, detail?, durationMs }` where `outcome` is `accepted` (202, FR-5.5.3), `rate_limited` (429, `detail` shows the `Retry-After` header value), `rejected` (any other HTTP response, `detail` is the body's `error` field) or `failed` (timeout or network error, `detail` is `timeout after N ms` or the error message). It never throws (FR-5.5.4). |
-| `src/summary.ts` | `renderSummary(results)` returns the table text shown under UI states, with the sample name and the four outcome totals. |
-| `src/cli.ts` | Parses `--file <path>`. An explicit path is resolved from the working directory; the default is `fileURLToPath(new URL('../data/sample-tive-payloads.json', import.meta.url))`, so `node dist/cli.js` works from any directory. Sends payloads sequentially, prints one progress line per payload, then the summary. Exits 0 only if every outcome is `accepted`, otherwise 1. It catches `ConfigError` from `loadConfig`, prints its message to stderr and exits 1. The API key is never printed. |
-| `.env.example`, `README.md` | Configuration, how to run against the compose stack, and what the summary shows. The README states that the default sample file deliberately contains invalid payloads (out-of-range coordinates, string numbers, a missing `DeviceId`, a seconds-valued `EntryTimeEpoch`), so 400 rejections and exit code 1 are expected for it. |
+| `package.json`, `package-lock.json`, `tsconfig.json`, `vitest.config.ts`, `eslint.config.js` | ESM, Node 26, exact-pinned dependencies: `fastify`, `@fastify/formbody`, `@fastify/helmet` and `zod` (the same Fastify stack as the api), plus dev dependencies `typescript`, `@types/node`, `vitest`, `eslint` and `typescript-eslint`. The `bin` entry is removed. Scripts: `build`, `start` (`node --env-file-if-exists=.env dist/server.js`, so a copied `.env` is read natively and externally set variables win), `dev` (`node --watch --env-file-if-exists=.env dist/server.js`, run beside `npm run build -- --watch`), `test`, `typecheck`, `lint`. The API call uses the built-in `fetch` and `AbortSignal.timeout`. |
+| `src/config.ts` | zod-validated `HOST` (non-empty after trimming), `PORT` (matches `^\d+$`, 1–65535), `API_URL` (an `http:` or `https:` URL), `TIVE_API_KEY` (non-empty after trimming) and `REQUEST_TIMEOUT_MS` (matches `^\d+$` and at least 1, so `''` can't become `0`). `loadConfig(env = process.env)` throws a typed `ConfigError` listing variable names only (never values). |
+| `src/mock-tive.ts` | The mock Tive generator. `FORM_DEFAULTS` holds the form fields and their defaults, taken from the vendor schema's example: `deviceId` `863257063350583`, `deviceName` `A571992`, `temperatureC` `5.0`, `humidityPct` `38.7`, `batteryPct` `65`, `latitude` `40.810562` and `longitude` `-73.879285`. `parseForm(body)` turns the submitted strings into `FormValues` or a list of field errors. Device ID, device name, latitude and longitude are required. Temperature, humidity and battery may be left blank, which sends `null` for that reading. A numeric field must parse as a finite number (`Number(trimmed)`, with `''` treated as blank, never `0`). The form doesn't check ranges or the IMEI pattern: an out-of-range latitude or a 14-digit IMEI is sent as entered, so the API's 400 can be seen. `buildTivePayload(values, now = Date.now())` returns a full Tive object along the `tive-incoming-schema.json` paths: `DeviceId`, `DeviceName`, `EntityName` (= device name), `EntryTimeEpoch: now` (milliseconds, so every submit is a new idempotency key), `EntryTimeUtc` (the same instant in ISO 8601 without milliseconds), `Temperature.Celsius` with `Fahrenheit` computed from it (`null` when blank), `Humidity: { Percentage }` and `Battery: { Percentage, Estimation: 'N/A', IsCharging: false }` (each `null` when blank), and `Location.Latitude`/`Longitude`. The fields the form doesn't show (`Cellular`, `Accelerometer`, `Light`, `Location.FormattedAddress`, `LocationMethod`, `Accuracy`, the counts, `AccountId`, `Shipment` and the shipment IDs) are fixed values copied from the schema's example. |
+| `src/send.ts` | `sendPayload(payload, config)` POSTs JSON with `Content-Type: application/json` and `x-api-key` to the webhook URL, with `signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)` (FR-5.5.2). The URL is `new URL('api/webhook/tive', base)`, where `base` is `API_URL` with a trailing `/` added if it lacks one. That keeps a path prefix (`https://host/ingest` → `https://host/ingest/api/webhook/tive`) and never produces `//api/webhook/tive`; an absolute-path join would drop the prefix. It returns `{ outcome, status?, jobId?, detail?, durationMs }` where `outcome` is `accepted` (202, FR-5.5.3), `rate_limited` (429, `detail` shows the `Retry-After` header value), `rejected` (any other HTTP response, `detail` is the body's `error` field, plus `message` when present, so a 400 shows the Ajv path) or `failed` (timeout or network error, `detail` is `timeout after N ms` or the error message). It never throws (FR-5.5.4). |
+| `src/views.ts` | `renderPage({ values, errors?, result?, sentJson? })` returns the HTML page shown under UI states: the form, prefilled with `values`, and, after a submit, either the field errors or the result panel and the JSON that was sent. Every interpolated value (submitted text, API `detail`, `job_id`, the JSON) goes through one `escapeHtml` function. The API key is never rendered. |
+| `src/app.ts` | `buildApp(config, deps?)` returns an unstarted Fastify instance (tests inject a `sendPayload` stub and a clock). It sets `bodyLimit: 16384` and registers `@fastify/formbody` and `@fastify/helmet`, with the CSP `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`. Routes, all public with no login (U-1): `GET /` renders the form with `FORM_DEFAULTS` (200). `POST /send` takes `application/x-www-form-urlencoded`. If `parseForm` returns errors, it re-renders the form with the submitted values and errors (400), and nothing is sent. Otherwise it builds the payload, awaits `sendPayload` and re-renders the form with the submitted values, the result and the sent JSON (200, whatever the API answered). `GET /health` → 200 `{ status: 'ok' }`. Responses are `text/html; charset=utf-8` except `/health`. Fastify's default request logging is kept, and nothing logs the payload or the key. |
+| `src/server.ts` | Calls `loadConfig()`, catches a `ConfigError`, prints its message to stderr and exits 1. It then builds the app and listens on `HOST:PORT`. On SIGTERM and SIGINT it calls `app.close()`, with a 10 s guard that forces exit 1. |
+| `src/cli.ts`, `src/payloads.ts`, `src/summary.ts`, `data/sample-tive-payloads.json` | Removed along with the CLI, together with their tests. The samples stay in the api repo as `tests/fixtures/sample-tive-payloads.json`, where they drive the api's sample-expectation tests. |
+| `.env.example`, `README.md` | Configuration, how to run the form against the compose stack (`npm run build && npm start`, then open `http://localhost:3001`), what each field maps to in the Tive payload, that a blank optional field sends `null`, and that out-of-range values are sent unchanged so the API's 400 can be checked. It also warns that the form is public: anyone who can reach it sends readings under the shared `TIVE_API_KEY` and uses that key's rate-limit bucket, so it should point only at a non-production API. |
 
 ## Data model and migrations
 
@@ -106,34 +109,95 @@ One migration, `drizzle/0000_init.sql`, creates both tables. It is additive and 
 - The webhook route requires the single shared API key. Comparison is digest-based and constant-time, and the rate limit buckets unauthenticated and wrong-key requests by IP (ASVS V2.2.1 and V4.1; OWASP API2 and API4:2023).
 - `/admin/queues` requires Basic auth with `QUEUE_UI_USER`/`QUEUE_UI_PASSWORD` and is off unless `QUEUE_UI_ENABLED=true`. Bull Board can retry and remove jobs, so it's treated as an admin surface.
 - `/health` and `/ready` are public and expose no internals beyond up or down.
+- The sender's form (`GET /`, `POST /send`, `GET /health`) is public, with no login (U-1, engineer's decision). Anyone who can reach it can submit readings, which the sender signs with the shared `TIVE_API_KEY` on the server side. The key is never sent to the browser, rendered or logged. The form has no session or cookies, so there is nothing for CSRF to ride on beyond what a direct visitor can already do. Every submission is still subject to the API's validation and its key-bucket rate limit.
 
 ## UI states
 
-The only screen this change designs is the sender's terminal summary. Bull Board is used unmodified, and its login is the browser's native Basic auth prompt.
+The only screen this change designs is the sender's web form (U-1). Bull Board is used unmodified, and its login is the browser's native Basic auth prompt.
+
+The page is one column, at most 640 px wide, with plain system fonts and an inline `<style>`, so the CSP needs no external sources. Every state shows the same form. After a submit, the form keeps the submitted values, so the same reading can be adjusted and sent again. The **Reset to defaults** link is a plain `GET /`.
+
+**Initial (`GET /`)**: the form with its defaults.
 
 ```html wireframe
-<div class="font-mono text-sm bg-gray-100 text-gray-700 p-4 border border-gray-400 w-full">
-  <div>Sending 4 payloads to http://localhost:3000/api/webhook/tive</div>
-  <div>[1/4] accepted 202 tive-3f9a…c21e (84 ms)</div>
-  <div>[2/4] rejected 400 validation_failed (12 ms)</div>
-  <div>[3/4] rate_limited 429 Retry-After: 30 (4 ms)</div>
-  <div>[4/4] failed timeout after 5000 ms</div>
-  <table class="mt-3 w-full border border-gray-400">
-    <thead class="bg-gray-200">
-      <tr><th class="px-2 text-left">#</th><th class="px-2 text-left">Name</th><th class="px-2 text-left">Device</th><th class="px-2 text-left">EntryTimeEpoch</th><th class="px-2 text-left">Outcome</th><th class="px-2 text-left">Status</th><th class="px-2 text-left">Detail</th><th class="px-2 text-left">Duration (ms)</th></tr>
-    </thead>
-    <tbody>
-      <tr><td class="px-2">1</td><td class="px-2">Standard Payload</td><td class="px-2">863257063350583</td><td class="px-2">1739215646000</td><td class="px-2">accepted</td><td class="px-2">202</td><td class="px-2">tive-3f9a…c21e</td><td class="px-2">84</td></tr>
-      <tr><td class="px-2">2</td><td class="px-2">Seconds Epoch</td><td class="px-2">863257063350583</td><td class="px-2">1739561246</td><td class="px-2">rejected</td><td class="px-2">400</td><td class="px-2">validation_failed</td><td class="px-2">12</td></tr>
-      <tr><td class="px-2">3</td><td class="px-2">Burst Payload</td><td class="px-2">863257063350591</td><td class="px-2">1739216246000</td><td class="px-2">rate_limited</td><td class="px-2">429</td><td class="px-2">Retry-After: 30</td><td class="px-2">4</td></tr>
-      <tr><td class="px-2">4</td><td class="px-2">Slow Payload</td><td class="px-2">863257063350591</td><td class="px-2">1739216546000</td><td class="px-2">failed</td><td class="px-2">—</td><td class="px-2">timeout after 5000 ms</td><td class="px-2">5001</td></tr>
-    </tbody>
-  </table>
-  <div class="mt-3">Succeeded: 1   Rejected: 1   Rate-limited: 1   Failed: 1</div>
+<div class="max-w-xl p-6 bg-white text-gray-800 font-sans border border-gray-300">
+  <h1 class="text-xl font-semibold">Mock Tive sender</h1>
+  <p class="text-sm text-gray-600 mt-1">Sends one Tive reading to http://localhost:3000/api/webhook/tive. The time is taken when you press Send.</p>
+  <form class="mt-4 grid grid-cols-2 gap-3">
+    <label class="text-sm">Device ID (IMEI)<input class="block w-full border border-gray-400 rounded px-2 py-1" value="863257063350583"></label>
+    <label class="text-sm">Device name<input class="block w-full border border-gray-400 rounded px-2 py-1" value="A571992"></label>
+    <label class="text-sm">Temperature (°C)<input class="block w-full border border-gray-400 rounded px-2 py-1" value="5.0"></label>
+    <label class="text-sm">Humidity (%)<input class="block w-full border border-gray-400 rounded px-2 py-1" value="38.7"></label>
+    <label class="text-sm">Battery (%)<input class="block w-full border border-gray-400 rounded px-2 py-1" value="65"></label>
+    <div></div>
+    <label class="text-sm">Latitude<input class="block w-full border border-gray-400 rounded px-2 py-1" value="40.810562"></label>
+    <label class="text-sm">Longitude<input class="block w-full border border-gray-400 rounded px-2 py-1" value="-73.879285"></label>
+    <p class="col-span-2 text-xs text-gray-500">Leave temperature, humidity or battery blank to send null.</p>
+    <div class="col-span-2 flex items-center gap-4">
+      <button class="bg-blue-700 text-white rounded px-4 py-2">Send</button>
+      <a class="text-sm text-blue-700 underline">Reset to defaults</a>
+    </div>
+  </form>
 </div>
 ```
 
-`Outcome` is `accepted` for 202, `rate_limited` for 429 (Detail shows the `Retry-After` value), `rejected` for any other HTTP response (Status is the code and Detail is the body's `error`, for example `401` / `unauthorized`), and `failed` for a timeout or network error (Status is `—`). The Name column is the sample's `name` from the file. The full `job_id` is printed. It's shortened here only to fit.
+**Accepted (202)**: a result panel below the form, with the job ID and the JSON that was sent.
+
+```html wireframe
+<div class="max-w-xl p-6 bg-white text-gray-800 font-sans border border-gray-300">
+  <h1 class="text-xl font-semibold">Mock Tive sender</h1>
+  <div class="mt-2 text-sm text-gray-500">[form as above, with the submitted values]</div>
+  <div class="mt-4 border border-green-600 bg-green-50 rounded p-3">
+    <div class="font-semibold text-green-800">accepted · 202 · 84 ms</div>
+    <div class="text-sm">Job ID: tive-3f9a0c…c21e</div>
+  </div>
+  <details class="mt-3" open>
+    <summary class="text-sm font-semibold">Payload sent</summary>
+    <pre class="text-xs bg-gray-100 border border-gray-300 p-2 overflow-auto">{
+  "DeviceId": "863257063350583",
+  "DeviceName": "A571992",
+  "EntryTimeEpoch": 1766491200000,
+  "Temperature": { "Celsius": 5, "Fahrenheit": 41 },
+  …
+}</pre>
+  </details>
+</div>
+```
+
+**Rejected, rate-limited or failed**: the same panel in another color, with the API's answer as the detail. The JSON that was sent is shown as for accepted.
+
+```html wireframe
+<div class="max-w-xl p-6 bg-white text-gray-800 font-sans border border-gray-300 space-y-3">
+  <div class="border border-red-600 bg-red-50 rounded p-3">
+    <div class="font-semibold text-red-800">rejected · 400 · 12 ms</div>
+    <div class="text-sm">validation_failed: /Location/Latitude must be &lt;= 90</div>
+  </div>
+  <div class="border border-amber-600 bg-amber-50 rounded p-3">
+    <div class="font-semibold text-amber-800">rate_limited · 429 · 4 ms</div>
+    <div class="text-sm">Retry-After: 30</div>
+  </div>
+  <div class="border border-gray-600 bg-gray-100 rounded p-3">
+    <div class="font-semibold text-gray-800">failed · 5001 ms</div>
+    <div class="text-sm">timeout after 5000 ms</div>
+  </div>
+</div>
+```
+
+**Form error (400 from the sender, nothing sent)**: a blank required field or a value that isn't a number. The page lists the problems above the button, marks each bad field, and shows no result panel.
+
+```html wireframe
+<div class="max-w-xl p-6 bg-white text-gray-800 font-sans border border-gray-300">
+  <h1 class="text-xl font-semibold">Mock Tive sender</h1>
+  <form class="mt-4 grid grid-cols-2 gap-3">
+    <label class="text-sm">Latitude<input class="block w-full border-2 border-red-600 rounded px-2 py-1" value=""><span class="text-xs text-red-700">Required</span></label>
+    <label class="text-sm">Temperature (°C)<input class="block w-full border-2 border-red-600 rounded px-2 py-1" value="warm"><span class="text-xs text-red-700">Must be a number</span></label>
+    <div class="col-span-2 border border-red-600 bg-red-50 rounded p-2 text-sm text-red-800">Not sent: fix the 2 fields marked above.</div>
+    <div class="col-span-2"><button class="bg-blue-700 text-white rounded px-4 py-2">Send</button></div>
+  </form>
+</div>
+```
+
+`Outcome` is `accepted` for 202, `rate_limited` for 429 (the detail is the `Retry-After` value), `rejected` for any other HTTP response (the status is the code and the detail is the body's `error` and `message`, for example `401` / `unauthorized`), and `failed` for a timeout or network error (no status). The full `job_id` is shown; it's shortened here only to fit.
 
 ## Configuration
 
@@ -166,8 +230,10 @@ All variables are new, read only through `config/env.ts` (api) or `src/config.ts
 - `QUEUE_UI_USER`: setting, Bull Board username (sandbox: `admin`)
 - `QUEUE_UI_PASSWORD`: secret, Bull Board password
 
-**sender**
-- `API_URL`: setting, Integration API base URL (sandbox: `http://localhost:3000`)
+**sender** (all required by `loadConfig`)
+- `HOST`: setting, the form's listen address; `0.0.0.0` makes it reachable from outside, which is the point (U-1) (sandbox: `0.0.0.0`)
+- `PORT`: setting, the form's listen port (sandbox: `3001`)
+- `API_URL`: setting, Integration API base URL; a path prefix is kept (sandbox: `http://localhost:3000`)
 - `TIVE_API_KEY`: secret, same value as the API's key
 - `REQUEST_TIMEOUT_MS`: setting, per-request timeout (sandbox: `5000`)
 
@@ -175,9 +241,9 @@ All variables are new, read only through `config/env.ts` (api) or `src/config.ts
 
 1. **api**: ships first and stands alone. Compose runs the `migrate` service, which creates both tables (initial and additive), before the worker starts. The API itself needs only Valkey, and its config requires no PostgreSQL variables.
 2. **console**: no change.
-3. **sender**: ships after the api, since it only calls the existing `POST /api/webhook/tive` contract. Released before the api, it would just report connection failures and wouldn't break anything.
+3. **sender**: ships after the api, since it only calls the existing `POST /api/webhook/tive` contract. Released before the api, its form would just show `failed` results and wouldn't break anything.
 
-The release is revertible because there's no prior schema or data. No browser frontend is involved, so there are no open tabs during deploy. During an API restart, Tive or the sender may see connection errors or 503s and retry. No accepted write is lost beyond the documented AOF window.
+The release is revertible because there's no prior schema or data. The sender's form is server-rendered with no client-side script, so a tab left open across a sender deploy simply posts to the new version. A submit during a sender restart fails in the browser and can be resent. During an API restart, Tive or the sender may see connection errors or 503s and retry. No accepted write is lost beyond the documented AOF window.
 
 ## Test plan
 
@@ -201,7 +267,7 @@ Vitest in both repos. The **unit** project needs no services. **Integration** us
 - Worker startup checks: a connection that isn't `ready` after `waitUntilReady` fails startup without `ping()` being called; a `PING` or `SELECT 1` that rejects after its timer fires raises no `unhandledRejection`.
 - `docker/postgres/init.sh`: the first line is `#!/usr/bin/env bash`, the file has the executable bit, and it reads `${POSTGRES_TEST_DB:-}`.
 - `assertTestDatabase` (the `globalSetup` guard): throws naming `POSTGRES_TEST_DB` when it is unset, empty or equal to `POSTGRES_DB`, and passes for a distinct name.
-- Schema paths: the Tive and PAXAFE validators load after `process.chdir` to another directory (the `unit` project uses `pool: 'forks'`), and the sender's default sample path resolves the same way.
+- Schema paths: the Tive and PAXAFE validators load after `process.chdir` to another directory (the `unit` project uses `pool: 'forks'`).
 - Env config: `QUEUE_UI_ENABLED` `'false'` → `false`, unset → `false`, `'true'` → `true`, `'yes'` is invalid; empty-string secrets and `''` for `PORT`, `RATE_LIMIT_MAX` and the like are rejected rather than coerced to `0`; `loadWorkerConfig` and `loadMigrateConfig` succeed without `POSTGRES_TEST_DB`; `loadMigrateConfig` succeeds with no Valkey variables. `TRUST_PROXY` `'false'` → `false`, unset → `false`, `''` and `'  '` → `false`, `'true'` → `true`, `'2'` → `2`, a CIDR list → `string[]`, and `'10.0.0.0/8,'` or `',,'` fail naming `TRUST_PROXY`. An empty or whitespace `HOST`, `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_DB` (and `QUEUE_UI_USER` when the UI is enabled) fail their loader. `loadApiConfig` succeeds with no `POSTGRES_*` and no worker variables; `loadWorkerConfig` fails without `POSTGRES_*` and succeeds without `TIVE_API_KEY`; `loadMigrateConfig` needs only `POSTGRES_*`; each loader, given an `env` object, throws a `ConfigError` naming its own missing variable (never the value) without calling `process.exit` or touching `process.env`; `QUEUE_UI_ENABLED=true` without credentials fails the API loader.
 
 **api integration** (`buildApp` + `inject`)
@@ -225,14 +291,15 @@ Vitest in both repos. The **unit** project needs no services. **Integration** us
 - A DTO that fails PX validation throws `UnrecoverableError`, and so does a `toPaxafe` that throws (`paxafe_transform_failed`), while a `persistReading` error still goes through `classifyPersistError`.
 
 **sender**
-- `loadPayloads` returns each `.payloads[]` entry's `name` and inner `payload`; a file of any other shape exits 1.
-- `sendPayload`, against a local `node:http` test server: 202 is `accepted`; 401, 400 and 503 are `rejected` with the body's `error` as detail; 429 is `rate_limited` with the `Retry-After` value in detail; a server that never responds is `failed` with the timeout; a refused connection is `failed`. None of these throw. The request path is `/api/webhook/tive` for `API_URL` both with and without a trailing slash.
-- `renderSummary`: rows with the sample name, and the four totals.
-- CLI: exit code 1 when any outcome isn't `accepted`, and exit 1 with the `ConfigError` message on stderr for an invalid config. `loadConfig(env)` throws a `ConfigError` naming the variable, without exiting or reading `process.env`.
+- `buildTivePayload(FORM_DEFAULTS, fixedNow)` deep-equals the expected Tive object: `EntryTimeEpoch` is `fixedNow` and `EntryTimeUtc` is the same instant, `Fahrenheit` is computed from `Celsius`, and the fixed fields match the schema's example. Blank temperature gives `Temperature.Celsius` and `Fahrenheit` `null`. Blank humidity or battery gives `Humidity: null` or `Battery: null`. `0` stays `0`. Two calls with different `now` give different `EntryTimeEpoch` values.
+- `parseForm`: the defaults parse; a blank device ID, device name, latitude or longitude is an error naming that field; `'warm'`, `'1e'` and `'NaN'` in a numeric field are errors; `''` and whitespace are blank, never `0`; an out-of-range latitude (`95`) and a 14-digit IMEI parse unchanged, with no error.
+- `sendPayload`, against a local `node:http` test server: the request carries `Content-Type: application/json` and `x-api-key`; 202 is `accepted` with `jobId`; 401, 400 and 503 are `rejected` with the body's `error` (and `message`, when present) as detail; 429 is `rate_limited` with the `Retry-After` value in detail; a server that never responds is `failed` with the timeout; a refused connection is `failed`. None of these throw. The request path is `/api/webhook/tive` for `API_URL` with and without a trailing slash, and `/ingest/api/webhook/tive` for `API_URL` `http://host/ingest` and `http://host/ingest/`.
+- App (`buildApp` + `inject`, with a stubbed `sendPayload` and a fixed clock): `GET /` returns 200 HTML with every default value in its field, needs no credentials, and doesn't contain the `TIVE_API_KEY` value. `POST /send` with valid fields calls the stub once with the built payload, and renders the outcome, status, `job_id` (or detail) and the sent JSON with 200, for each of `accepted`, `rejected`, `rate_limited` and `failed`. `POST /send` with a form error returns 400, marks the field and never calls the stub. A detail and a device name containing `<script>` are rendered escaped. The CSP header is the one in `src/app.ts`. `GET /health` returns 200.
+- `loadConfig(env)` throws a `ConfigError` naming the variable (including an empty `HOST` or a non-numeric `PORT`), without exiting or reading `process.env`. `server.ts` exits 1 with the `ConfigError` message on stderr for an invalid config.
 
 ## Assumptions
 
-- **A1.** The four provided schema and sample files are committed verbatim (`iot-api/schemas/`, `iot-api/tests/fixtures/`, `iot-sender/data/`). They aren't in the workspace yet, so DTO nesting and the Tive field paths are built from those files, and the plan's paths (FR-5.3.4, FR-5.3.7, FR-5.3.8) are taken as matching them.
+- **A1.** The four provided schema and sample files are committed verbatim (`iot-api/schemas/` and `iot-api/tests/fixtures/`; the sender no longer carries the samples, U-1). They aren't in the workspace yet, so DTO nesting and the Tive field paths are built from those files, and the plan's paths (FR-5.3.4, FR-5.3.7, FR-5.3.8) are taken as matching them.
 - **A2.** Plan-mandated extra checks (object only, required `DeviceId`, `DeviceName`, `EntryTimeEpoch` and `Location`, ms epoch, lat/long bounds) are layered on as an `allOf` overlay, with the unchanged vendor schema registered via `ajv.addSchema` and referenced by `$ref`, rather than by editing or embedding the provided Tive schema. A seconds-valued epoch is rejected with 400, not converted (engineer's decision). The overlay also requires `DeviceId` and `DeviceName` to be non-empty strings (engineer's decision; both PX schemas require a string `device_id`), which may be stricter than the vendor schema if it allows a numeric `DeviceId`, and `Location.WifiAccessPointUsedCount` to be an integer or `null`. Two deliberate deviations from provided schemas follow the engineer's decision to store `Location.Accuracy.Meters` and `Battery.Percentage` as received, fractions included: `validation/tive.ts` patches a clone of the vendor schema, and `validation/paxafe.ts` patches a clone of `px-location-schema.json` (`location_accuracy`, `battery_level`, `integer` → `number`). Both patch at load via `widenToNumber`, both committed files stay verbatim, and both fail at startup if the paths aren't as expected (A20).
 - **A3.** `EntryTimeEpoch` also gets `maximum: Number.MAX_SAFE_INTEGER`, so BIGINT `mode: 'number'` round-trips exactly.
 - **A4.** First write wins for a `(device_imei, timestamp)` pair. A later payload with the same pair but different content is acknowledged with 202 and dropped as a duplicate, consistent with FR-5.2.4 and FR-5.3.13.
@@ -240,8 +307,8 @@ Vitest in both repos. The **unit** project needs no services. **Integration** us
 - **A6.** A PAXAFE DTO that fails its schema is a non-retryable mapping fault (`UnrecoverableError`), visible in Bull Board's failed list for 7 days.
 - **A7.** The rate-limit bucket uses the key digest only when the key is valid. A wrong key is bucketed by IP. This is how FR-5.1.3's "authenticated requests" is read.
 - **A8.** Valkey runs with `requirepass` (`VALKEY_PASSWORD`) in compose. Credentials stay out of `VALKEY_URL`.
-- **A9.** The sample file is `{ description, payloads: [{ name, description, payload }] }` (engineer-confirmed). `loadPayloads` returns each entry's `name` and `payload`, and rejects any other shape.
-- **A10.** The sender sends sequentially, because it's a verification tool, not a load generator. The exit code is non-zero on any failure, so it can gate scripts.
+- **A9.** The sample file is `{ description, payloads: [{ name, description, payload }] }` (engineer-confirmed). Only the api's sample-expectation tests read it now (U-1).
+- **A10.** The sender's form sends exactly one payload per submit, because it's a manual verification tool, not a load generator (U-1). It shows only a few telemetry fields. The rest of the Tive object is fixed values from the vendor schema's example, and `EntryTimeEpoch` is the submit time, so each submit is a new reading rather than a duplicate. Resending an exact duplicate, sending a batch of samples and scripted exit codes are no longer part of the sender; the api's own tests cover duplicates and the samples. The form doesn't validate ranges, so it can be used to watch the API reject bad values.
 - **A11.** Numeric readings (temperature, humidity, light, accelerometer, `cellular_dbm`) are `double precision`. `location_accuracy` and `battery_level` are `double precision` too, so a fractional reading (`0.4` m, `87.5`%) is stored exactly as received, a deliberate widening of the PX location schema's integers (A2). `wifi_access_points` stays `integer`, and a fractional count is refused with 400. Text fields are `text`, so nothing is truncated.
 - **A12.** The data is shipment telemetry, with no personal, health or card data, so NIST SP 800-122, HIPAA and PCI DSS don't apply.
 - **A13.** Exact dependency versions are chosen by the builder at build time (current releases supporting Node 26) and locked in `package-lock.json`. The design doesn't fix version numbers.
@@ -258,6 +325,16 @@ Vitest in both repos. The **unit** project needs no services. **Integration** us
 - **Q-1. Does the sandbox's api service get its environment only from the generated `.env`, and is `VALKEY_URL` meant to be left out of it?** Answer (engineer): Sifur builds the sandbox `.env` from `main`'s `.sifur.json` and `.env.example` (not this branch), plus project sandbox values, so this branch's env changes don't apply until merged. `VALKEY_URL` stays required, as the design says. Remove the `localhost` default and its test. Keeping `process.loadEnvFile` in `server.ts` is fine.
   - **Defect, not a design change:** `VALKEY_URL` required. Configuration already lists `VALKEY_URL` among the API and worker loaders' required variables with no code default, and the env-config test plan already expects each loader to throw a `ConfigError` naming a missing variable of its own. The build doesn't do this: `src/config/env.ts` declares `VALKEY_URL: valkeyUrl.default('redis://localhost:6379')`, and `tests/unit/env.test.ts` asserts that default ("defaults VALKEY_URL to the local Valkey"). Because of the default, a missing `VALKEY_URL` silently points the API at `localhost` and doesn't fail startup. The builder removes the default and that test. No other section changes for this.
   - **Design change:** the `server.ts` row now records that it calls `process.loadEnvFile('.env')` when the file exists, as built. That call doesn't override variables already set, so Compose, CI and sandbox values still win, and it's harmless next to the `start` script's `--env-file-if-exists=.env`.
+- **Q-2. Should Sifur's sandbox env template on `main` get `VALKEY_URL` now, so the api service starts before this branch is merged?** Answer (engineer): no change to `main`. `VALKEY_URL` is now a project sandbox value for the api repository, written into the `.env` on every check run. Sifur regenerates that file, so nothing should rely on edits to it. **No design change:** Configuration already lists `VALKEY_URL` as required with a sandbox value, and the Q-1 defect (remove the code default) stands.
+- **U-1. The sender is a simple public web form instead of a CLI** (engineer's finding). The form shows a few telemetry fields with defaults. On submit, the mock Tive generator builds the JSON and sends it to the Integration API. The form is public. This amends the plan: FR-5.5.1 (read sample payloads from a file), FR-5.5.4 (summary table for all payloads) and US-02 (a CLI that sends the samples and prints a summary table) are replaced by a form that sends one generated reading per submit and shows its outcome. FR-5.5.2 (authenticated POST with a timeout) and FR-5.5.3 (202 is success) still hold, as do the distinct `rate_limited` outcome and the `Retry-After` detail. What it changes:
+  - **Scope:** the sender line describes the form.
+  - **Change → sender:** a Fastify app (`app.ts`, `server.ts`, `views.ts`) and the mock generator (`mock-tive.ts`) replace `cli.ts`, `payloads.ts`, `summary.ts` and the sender's copy of the samples. `sendPayload` takes one payload. The fields are device ID, device name, temperature, humidity, battery, latitude and longitude; `EntryTimeEpoch` is the submit time. The API key stays on the sender's server. While rewriting `send.ts`, the URL join now keeps a path prefix in `API_URL`, following the project rule that `new URL('/path', base)` must not be used.
+  - **Permissions:** the form's routes are public, with no login.
+  - **UI states:** the terminal summary wireframe is replaced by the form's initial, accepted, rejected / rate-limited / failed and form-error wireframes.
+  - **Configuration:** the sender adds `HOST` and `PORT`.
+  - **Test plan:** the `loadPayloads`, `renderSummary` and CLI exit-code tests are replaced by generator, form-parsing, app and escaping tests. The api's schema-path test no longer checks a sender sample path.
+  - **Assumptions:** A1, A9 and A10. **Open risks:** the public form's use of the shared key.
+  - **Not changed:** the api and its contract. The sender remains a separate repository. No mockup images were supplied, so there's no Visual spec section; the wireframes are the reference.
 
 ## Open questions
 
@@ -271,4 +348,5 @@ None.
 - **Valkey AOF `everysec`** can lose up to about 1 s of already-acknowledged jobs on a Valkey crash. Mitigation: this is documented in the README, and Tive redeliveries are deduplicated safely.
 - **Completed-job retention (24 h / 1000)** means a late redelivery re-enqueues. Mitigation: the worker's `ON CONFLICT … DO NOTHING` makes it a `duplicate` no-op.
 - **Fractional readings deviate from the PX schema.** Downstream PAXAFE consumers that expect integers for `location_accuracy` and `battery_level` may reject `0.4` or `87.5`. Mitigation: the deviation is one visible patch (A2), documented in the README.
+- **The public sender form signs with the shared API key** (U-1). Anyone who can reach the form can push readings into the pipeline, and form traffic shares the key's rate-limit bucket with real Tive deliveries, so heavy use could get Tive answered with 429. Mitigation: the README says to point the form only at a non-production API with its own key. The API still validates every payload and caps the bucket.
 - **Single static API key.** Rotating it requires a restart and a coordinated change on Tive's side. Mitigation: documented in the README. It's within the plan's single-key scope.
