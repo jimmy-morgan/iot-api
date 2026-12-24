@@ -15,11 +15,13 @@ function pgError(code: string, constraint?: string) {
 
 describe('classifyPersistError', () => {
   it.each([
-    ['uq_paxafe_sensors_imei_ts', 'duplicate'],
-    ['uq_paxafe_locations_imei_ts', 'duplicate'],
-    ['uq_paxafe_sensors_uuid', 'unrecoverable'],
-    ['uq_paxafe_locations_uuid', 'unrecoverable'],
-    ['uq_paxafe_locations_sensor_id', 'unrecoverable'],
+    ['uq_readings_device_ts', 'duplicate'],
+    ['uq_devices_uuid', 'unrecoverable'],
+    ['uq_readings_uuid', 'unrecoverable'],
+    ['uq_devices_imei', 'retry'],
+    ['uq_paxafe_sensors_imei_ts', 'retry'],
+    ['uq_paxafe_sensors_uuid', 'retry'],
+    ['uq_paxafe_locations_sensor_id', 'retry'],
     ['some_other_constraint', 'retry'],
   ])('classifies 23505 on %s as %s, raw or wrapped by Drizzle', (constraint, expected) => {
     const raw = pgError('23505', constraint);
@@ -28,7 +30,7 @@ describe('classifyPersistError', () => {
   });
 
   it.each([
-    ['a non-unique SQLSTATE', pgError('40001', 'uq_paxafe_sensors_imei_ts')],
+    ['a non-unique SQLSTATE', pgError('40001', 'uq_readings_device_ts')],
     ['a connection error', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })],
     ['a plain error', new Error('boom')],
     ['a non-error', undefined],
@@ -64,7 +66,7 @@ describe('processor', () => {
   it('classifies a persistence error after a successful transform', async () => {
     const failingDb = {
       transaction: async () => {
-        throw new DrizzleQueryError('insert ...', [], pgError('23505', 'uq_paxafe_sensors_imei_ts'));
+        throw new DrizzleQueryError('insert ...', [], pgError('23505', 'uq_readings_device_ts'));
       },
     } as unknown as Db;
     const process = createProcessor({ db: failingDb, logger });
@@ -88,7 +90,7 @@ describe('logJobFailure', () => {
   it('logs a retryable Drizzle failure without its bound reading values', () => {
     const { lines, logger } = capture();
     const markers = ['MARKER-LAT-12.3456', 'MARKER-ADDRESS-Main-St'];
-    const err = new DrizzleQueryError('insert into "paxafe_locations" values ($1, $2)', markers, pgError('40001'));
+    const err = new DrizzleQueryError('insert into "readings" values ($1, $2)', markers, pgError('40001'));
     expect(err.message).toContain(markers[0]);
 
     logJobFailure(logger)(job, err);

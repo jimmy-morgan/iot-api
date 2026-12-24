@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, loadApiConfig, loadMigrateConfig, loadWorkerConfig } from '../../src/config/env.js';
 import { digestEquals, sha256 } from '../../src/lib/crypto.js';
 import { loggerOptions } from '../../src/lib/logger.js';
-import { normalizeLocationSource, toLocationRow, toPaxafe, toSensorRow } from '../../src/transform/tive-to-paxafe.js';
+import { normalizeLocationSource, toDeviceAndReading, toPaxafe } from '../../src/transform/tive-to-paxafe.js';
 import type { TivePayload } from '../../src/transform/types.js';
 import { validateLocation, validateSensor } from '../../src/validation/paxafe.js';
 import { createDependencyCheck, startWatchdog } from '../../src/worker/watchdog.js';
@@ -13,7 +13,17 @@ import { sample } from '../fixtures/sample-expectations.js';
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
+const postgresEnv = {
+  POSTGRES_HOST: 'localhost',
+  POSTGRES_PORT: '5432',
+  POSTGRES_USER: 'iot',
+  POSTGRES_PASSWORD: 'qa-pg',
+  POSTGRES_DB: 'iot',
+};
+
 const apiEnv = {
+  ...postgresEnv,
+  DATABASE_POOL_MAX: '10',
   HOST: '0.0.0.0',
   PORT: '3000',
   TIVE_API_KEY: 'qa-key',
@@ -25,14 +35,6 @@ const apiEnv = {
   RATE_LIMIT_WINDOW_MS: '60000',
   JOB_ATTEMPTS: '6',
   JOB_BACKOFF_MS: '1000',
-};
-
-const postgresEnv = {
-  POSTGRES_HOST: 'localhost',
-  POSTGRES_PORT: '5432',
-  POSTGRES_USER: 'iot',
-  POSTGRES_PASSWORD: 'qa-pg',
-  POSTGRES_DB: 'iot',
 };
 
 function missingVariables(load: () => unknown): string[] {
@@ -51,12 +53,17 @@ describe('TC-12: Tive to PAXAFE transformation', () => {
     expect(validateSensor(dto.sensor)).toBe(true);
     expect(validateLocation(dto.location)).toBe(true);
 
-    expect(toSensorRow(dto.sensor)).toEqual({
-      deviceId: 'C345678',
-      deviceImei: '866088073468441',
-      timestamp: 1739388446000,
+    const { device, reading } = toDeviceAndReading(dto.sensor, dto.location);
+    expect(device).toEqual({
+      imei: '866088073468441',
+      name: 'C345678',
       provider: 'Tive',
       type: 'Active',
+      firstSeenAt: 1739388446000,
+      lastSeenAt: 1739388446000,
+    });
+    expect(reading).toEqual({
+      timestamp: 1739388446000,
       temperature: -18.5,
       humidity: 25,
       lightLevel: 0,
@@ -64,13 +71,6 @@ describe('TC-12: Tive to PAXAFE transformation', () => {
       accelerometerY: 0,
       accelerometerZ: 0.995,
       accelerometerMagnitude: 0.995,
-    });
-    expect(toLocationRow(dto.location)).toEqual({
-      deviceId: 'C345678',
-      deviceImei: '866088073468441',
-      timestamp: 1739388446000,
-      provider: 'Tive',
-      type: 'Active',
       latitude: 51.5074,
       longitude: -0.1278,
       locationAccuracy: 500,
@@ -95,7 +95,8 @@ describe('TC-12: Tive to PAXAFE transformation', () => {
     const dto = toPaxafe(payload);
     expect(validateSensor(dto.sensor)).toBe(true);
     expect(validateLocation(dto.location)).toBe(true);
-    expect(toSensorRow(dto.sensor)).toMatchObject({
+    const { reading } = toDeviceAndReading(dto.sensor, dto.location);
+    expect(reading).toMatchObject({
       temperature: 0,
       lightLevel: 0,
       humidity: null,
@@ -103,8 +104,6 @@ describe('TC-12: Tive to PAXAFE transformation', () => {
       accelerometerY: null,
       accelerometerZ: null,
       accelerometerMagnitude: null,
-    });
-    expect(toLocationRow(dto.location)).toMatchObject({
       latitude: 0,
       longitude: 0,
       locationAccuracy: null,

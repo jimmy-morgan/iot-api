@@ -20,9 +20,6 @@ export async function requireJsonContentType(request: FastifyRequest, reply: Fas
 }
 
 export async function webhookRoutes(fastify: FastifyInstance, options: WebhookOptions): Promise<void> {
-  fastify.decorateRequest('authenticated', false);
-  fastify.decorateRequest('apiKeyDigest', null);
-
   fastify.post<{ Body: TivePayload }>(
     '/api/webhook/tive',
     {

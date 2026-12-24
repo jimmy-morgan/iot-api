@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp, type AppDeps } from '../../src/app.js';
 import { loadApiConfig } from '../../src/config/env.js';
 import { waitUntilReady } from '../../src/lib/valkey.js';
+import { testDbEnv } from './global-setup.js';
 
 export const API_KEY = 'integration-test-key';
 export const QUEUE_UI_USER = 'admin';
@@ -10,7 +11,7 @@ export const QUEUE_UI_PASSWORD = 'integration-test-password';
 
 export function testApiConfig(overrides: Record<string, string> = {}) {
   return loadApiConfig({
-    ...process.env,
+    ...testDbEnv(),
     HOST: '127.0.0.1',
     PORT: '3000',
     LOG_LEVEL: 'silent',

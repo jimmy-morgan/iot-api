@@ -3,6 +3,7 @@ import fastifyHelmet from '@fastify/helmet';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Redis } from 'ioredis';
 import type { ApiConfig } from './config/env.js';
+import { createDb, type Db } from './db/client.js';
 import { errorHandler } from './lib/errors.js';
 import { loggerOptions } from './lib/logger.js';
 import { closeValkeyClient, createValkeyClient } from './lib/valkey.js';
@@ -10,6 +11,7 @@ import { QUEUE_UI_PATH, queueUi } from './plugins/queue-ui.js';
 import { registerRateLimit } from './plugins/rate-limit.js';
 import { createQueue, jobOptions, TIVE_QUEUE, type TiveQueue } from './queue/tive-queue.js';
 import { healthRoutes } from './routes/health.js';
+import { inspectRoutes } from './routes/inspect.js';
 import { webhookRoutes } from './routes/webhook.js';
 
 export const BODY_LIMIT_BYTES = 1_048_576;
@@ -20,6 +22,7 @@ export interface AppDeps {
   queueConnection?: Redis;
   readinessClient?: Redis;
   queue?: TiveQueue;
+  db?: Db;
   queueName?: string;
   rateLimitNameSpace?: string;
 }
@@ -29,6 +32,7 @@ export interface AppClients {
   queueConnection: Redis;
   readinessClient: Redis;
   queue: TiveQueue;
+  db: Db;
 }
 
 declare module 'fastify' {
@@ -55,16 +59,22 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
   const readinessClient = deps.readinessClient ?? createValkeyClient(config, 'queue', app.log);
   const queue =
     deps.queue ?? createQueue(queueConnection, app.log, jobOptions(config), deps.queueName ?? TIVE_QUEUE);
-  app.decorate('clients', { rateLimitClient, queueConnection, readinessClient, queue });
+  // Only a pool created here is ended here; an injected Db belongs to the caller.
+  const created = deps.db ? undefined : createDb(config, app.log);
+  const db = deps.db ?? created!.db;
+  app.decorate('clients', { rateLimitClient, queueConnection, readinessClient, queue, db });
 
   app.addHook('onClose', async () => {
     await queue.close();
     await Promise.all([rateLimitClient, queueConnection, readinessClient].map(closeValkeyClient));
+    await created?.pool.end();
   });
   app.addHook('onRequest', async (request, reply) => {
     reply.header('x-request-id', request.id);
   });
   app.setErrorHandler(errorHandler);
+  app.decorateRequest('authenticated', false);
+  app.decorateRequest('apiKeyDigest', null);
 
   await app.register(fastifyHelmet);
   await registerRateLimit(app, {
@@ -87,6 +97,12 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
     apiKey: config.TIVE_API_KEY,
     queue,
     enqueueTimeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS,
+  });
+  await app.register(inspectRoutes, {
+    apiKey: config.TIVE_API_KEY,
+    queue,
+    db,
+    valkeyTimeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS,
   });
 
   return app;

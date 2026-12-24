@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { UnrecoverableError } from 'bullmq';
-import { eq, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadMigrateConfig } from '../../../src/config/env.js';
 import { createDb } from '../../../src/db/client.js';
-import { paxafeLocations, paxafeSensors } from '../../../src/db/schema.js';
+import { devices, readingPayloads, readings } from '../../../src/db/schema.js';
+import { toPaxafe } from '../../../src/transform/tive-to-paxafe.js';
 import type { TivePayload } from '../../../src/transform/types.js';
+import { validateLocation, validateSensor } from '../../../src/validation/paxafe.js';
 import { createProcessor } from '../../../src/worker/processor.js';
 import type { PersistOverrides } from '../../../src/worker/persist.js';
 import { duplicatePair, uniquePayload } from '../../fixtures/duplicates.js';
@@ -13,21 +15,34 @@ import { testDbEnv } from '../global-setup.js';
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-const { db, pool } = createDb({ ...loadMigrateConfig(testDbEnv()), DATABASE_POOL_MAX: 2 }, { warn: () => {} });
+const { db, pool } = createDb({ ...loadMigrateConfig(testDbEnv()), DATABASE_POOL_MAX: 4 }, { warn: () => {} });
 const logger = { info: vi.fn(), error: vi.fn() };
 
 function processPayload(payload: TivePayload, persistOverrides?: PersistOverrides) {
   return createProcessor({ db, logger, persistOverrides })({ id: 'job-test', data: payload });
 }
 
-async function rowsFor(payload: TivePayload) {
-  const sensors = await db.select().from(paxafeSensors).where(eq(paxafeSensors.deviceImei, payload.DeviceId));
-  const locations = await db.select().from(paxafeLocations).where(eq(paxafeLocations.deviceImei, payload.DeviceId));
-  return { sensors, locations };
+async function rowsFor(imei: string) {
+  const [device] = await db.select().from(devices).where(eq(devices.imei, imei));
+  const deviceReadings = device
+    ? await db.select().from(readings).where(eq(readings.deviceId, device.id)).orderBy(asc(readings.timestamp))
+    : [];
+  const payloads = deviceReadings.length
+    ? await db
+        .select()
+        .from(readingPayloads)
+        .where(
+          inArray(
+            readingPayloads.readingId,
+            deviceReadings.map((reading) => reading.id),
+          ),
+        )
+    : [];
+  return { device, readings: deviceReadings, payloads };
 }
 
 async function expectNoRows(payload: TivePayload) {
-  expect(await rowsFor(payload)).toEqual({ sensors: [], locations: [] });
+  expect(await rowsFor(payload.DeviceId)).toEqual({ device: undefined, readings: [], payloads: [] });
 }
 
 async function expectUnrecoverable(promise: Promise<unknown>, constraint: string) {
@@ -41,7 +56,7 @@ async function expectUnrecoverable(promise: Promise<unknown>, constraint: string
 
 beforeEach(async () => {
   logger.info.mockClear();
-  await db.execute(sql`TRUNCATE paxafe_locations, paxafe_sensors RESTART IDENTITY`);
+  await db.execute(sql`TRUNCATE reading_payloads, readings, devices RESTART IDENTITY`);
 });
 
 afterAll(async () => {
@@ -49,27 +64,29 @@ afterAll(async () => {
 });
 
 describe('worker processor with PostgreSQL', () => {
-  it('stores a full reading as a linked sensor and location with every value in its column', async () => {
+  it('stores a full reading as a device and a reading with every value in its column, and its payloads', async () => {
     const payload = uniquePayload();
     const result = await processPayload(payload);
-    expect(result).toMatchObject({ status: 'stored', sensor_uuid: expect.stringMatching(UUID_V7) });
 
-    const { sensors, locations } = await rowsFor(payload);
-    expect(sensors).toHaveLength(1);
-    expect(locations).toHaveLength(1);
-    const [sensor, location] = [sensors[0]!, locations[0]!];
-    expect(location.sensorId).toBe(sensor.id);
-    expect(sensor.uuid).toMatch(UUID_V7);
-    expect(location.uuid).toMatch(UUID_V7);
-    expect(location.uuid).not.toBe(sensor.uuid);
-    expect(result).toEqual({ status: 'stored', sensor_uuid: sensor.uuid, location_uuid: location.uuid });
+    const { device, readings: stored, payloads } = await rowsFor(payload.DeviceId);
+    expect(stored).toHaveLength(1);
+    const reading = stored[0]!;
+    expect(result).toEqual({ status: 'stored', device_uuid: device!.uuid, reading_uuid: reading.uuid });
+    expect(device!.uuid).toMatch(UUID_V7);
+    expect(reading.uuid).toMatch(UUID_V7);
+    expect(typeof device!.id).toBe('number');
+    expect(reading.deviceId).toBe(device!.id);
 
-    expect(sensor).toMatchObject({
-      deviceId: 'A571992',
-      deviceImei: payload.DeviceId,
-      timestamp: payload.EntryTimeEpoch,
+    expect(device).toMatchObject({
+      imei: payload.DeviceId,
+      name: 'A571992',
       provider: 'Tive',
       type: 'Active',
+      firstSeenAt: payload.EntryTimeEpoch,
+      lastSeenAt: payload.EntryTimeEpoch,
+    });
+    expect(reading).toMatchObject({
+      timestamp: payload.EntryTimeEpoch,
       temperature: 10.078125,
       humidity: 38.70000076293945,
       lightLevel: 0,
@@ -77,13 +94,6 @@ describe('worker processor with PostgreSQL', () => {
       accelerometerY: -0.4375,
       accelerometerZ: 0.6875,
       accelerometerMagnitude: 0.9901862198596787,
-    });
-    expect(location).toMatchObject({
-      deviceId: 'A571992',
-      deviceImei: payload.DeviceId,
-      timestamp: payload.EntryTimeEpoch,
-      provider: 'Tive',
-      type: 'Active',
       latitude: 40.810562,
       longitude: -73.879285,
       locationAccuracy: 23,
@@ -94,20 +104,82 @@ describe('worker processor with PostgreSQL', () => {
       cellularDbm: -100,
       wifiAccessPoints: 5,
     });
+
+    expect(payloads).toHaveLength(1);
+    const expected = toPaxafe(payload);
+    expect(payloads[0]).toEqual({
+      readingId: reading.id,
+      tivePayload: payload,
+      paxafeSensor: expected.sensor,
+      paxafeLocation: expected.location,
+    });
+    expect(validateSensor(payloads[0]!.paxafeSensor)).toBe(true);
+    expect(validateLocation(payloads[0]!.paxafeLocation)).toBe(true);
+  });
+
+  it('reuses the device for a second reading from the same IMEI', async () => {
+    const first = uniquePayload();
+    const second = { ...first, EntryTimeEpoch: first.EntryTimeEpoch + 60_000 };
+    const results = [await processPayload(first), await processPayload(second)];
+    const { device, readings: stored } = await rowsFor(first.DeviceId);
+    expect(stored).toHaveLength(2);
+    expect(stored.every((reading) => reading.deviceId === device!.id)).toBe(true);
+    expect(results.map((result) => result.status === 'stored' && result.device_uuid)).toEqual([device!.uuid, device!.uuid]);
+    expect(device).toMatchObject({ firstSeenAt: first.EntryTimeEpoch, lastSeenAt: second.EntryTimeEpoch });
+  });
+
+  it('creates exactly one device for concurrent first readings from a new IMEI', async () => {
+    const first = uniquePayload();
+    const second = { ...first, EntryTimeEpoch: first.EntryTimeEpoch + 1 };
+    await Promise.all([processPayload(first), processPayload(second)]);
+    expect(await db.select().from(devices).where(eq(devices.imei, first.DeviceId))).toHaveLength(1);
+    expect((await rowsFor(first.DeviceId)).readings).toHaveLength(2);
+  });
+
+  it('keeps the newer device details when an older reading arrives late, and lowers first_seen_at', async () => {
+    const newer = uniquePayload({ DeviceName: 'NEWER' });
+    const older = { ...newer, DeviceName: 'OLDER', EntryTimeEpoch: newer.EntryTimeEpoch - 3_600_000 };
+    await processPayload(newer);
+    const result = await processPayload(older);
+
+    const { device, readings: stored } = await rowsFor(newer.DeviceId);
+    expect(stored).toHaveLength(2);
+    expect(device).toMatchObject({
+      name: 'NEWER',
+      firstSeenAt: older.EntryTimeEpoch,
+      lastSeenAt: newer.EntryTimeEpoch,
+    });
+    expect(result).toMatchObject({ status: 'stored', device_uuid: device!.uuid });
+  });
+
+  it('completes a redelivery with different values as a duplicate and keeps the first write', async () => {
+    const [first, second] = duplicatePair();
+    await processPayload(first);
+    const before = (await rowsFor(first.DeviceId)).device;
+    await expect(processPayload({ ...second, DeviceName: 'RENAMED' })).resolves.toEqual({ status: 'duplicate' });
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ device_imei: first.DeviceId, timestamp: first.EntryTimeEpoch }),
+      'duplicate reading skipped',
+    );
+    const { device, readings: stored, payloads } = await rowsFor(first.DeviceId);
+    expect(stored).toHaveLength(1);
+    expect(payloads).toHaveLength(1);
+    expect(stored[0]!.temperature).toBe(10.078125);
+    expect(payloads[0]!.tivePayload).toEqual(first);
+    expect(device).toEqual(before);
   });
 
   it('stores null for every missing optional reading and keeps zeros', async () => {
-    const payload = uniquePayload();
-    const minimal: TivePayload = {
-      DeviceId: payload.DeviceId,
+    const payload: TivePayload = {
+      DeviceId: uniquePayload().DeviceId,
       DeviceName: 'D456789',
-      EntryTimeEpoch: payload.EntryTimeEpoch,
+      EntryTimeEpoch: uniquePayload().EntryTimeEpoch,
       Temperature: { Celsius: 0 },
       Location: { Latitude: 0, Longitude: 0 },
     };
-    await processPayload(minimal);
-    const { sensors, locations } = await rowsFor(minimal);
-    expect(sensors[0]).toMatchObject({
+    await processPayload(payload);
+    const { readings: stored } = await rowsFor(payload.DeviceId);
+    expect(stored[0]).toMatchObject({
       temperature: 0,
       humidity: null,
       lightLevel: null,
@@ -115,8 +187,6 @@ describe('worker processor with PostgreSQL', () => {
       accelerometerY: null,
       accelerometerZ: null,
       accelerometerMagnitude: null,
-    });
-    expect(locations[0]).toMatchObject({
       latitude: 0,
       longitude: 0,
       locationAccuracy: null,
@@ -133,16 +203,16 @@ describe('worker processor with PostgreSQL', () => {
     const base = uniquePayload();
     const payload = { ...base, Battery: { Percentage: 87.5 }, Location: { ...base.Location, Accuracy: { Meters: 0.4 } } };
     await processPayload(payload);
-    const { locations } = await rowsFor(payload);
-    expect(locations[0]).toMatchObject({ locationAccuracy: 0.4, batteryLevel: 87.5 });
+    const { readings: stored, payloads } = await rowsFor(payload.DeviceId);
+    expect(stored[0]).toMatchObject({ locationAccuracy: 0.4, batteryLevel: 87.5 });
+    expect(payloads[0]!.paxafeLocation).toMatchObject({ location_accuracy: 0.4, battery_level: 87.5 });
   });
 
   it('stores the largest Wi-Fi count the integer column holds', async () => {
     const base = uniquePayload();
     const payload = { ...base, Location: { ...base.Location, WifiAccessPointUsedCount: 2147483647 } };
     await processPayload(payload);
-    const { locations } = await rowsFor(payload);
-    expect(locations[0]).toMatchObject({ wifiAccessPoints: 2147483647 });
+    expect((await rowsFor(payload.DeviceId)).readings[0]).toMatchObject({ wifiAccessPoints: 2147483647 });
   });
 
   it('fails unrecoverably on a Wi-Fi count beyond the integer column, before touching the database', async () => {
@@ -154,11 +224,6 @@ describe('worker processor with PostgreSQL', () => {
 
   it('fails unrecoverably on text PostgreSQL cannot store, before touching the database', async () => {
     const base = uniquePayload();
-    await expect(
-      db.execute(
-        sql`INSERT INTO paxafe_sensors (device_id, device_imei, timestamp, provider, type) VALUES (${'A571\u0000992'}, ${base.DeviceId}, 1, 'Tive', 'Active')`,
-      ),
-    ).rejects.toThrow();
     for (const payload of [
       { ...base, DeviceName: 'A571\u0000992' },
       { ...base, Location: { ...base.Location, FormattedAddress: 'Bronx\u0000, NY' } },
@@ -174,95 +239,65 @@ describe('worker processor with PostgreSQL', () => {
   ])('stores the longest accepted %s device name unchanged', async (_name, name) => {
     const payload = { ...uniquePayload(), DeviceName: name };
     await processPayload(payload);
-    const { sensors, locations } = await rowsFor(payload);
-    expect(sensors[0]).toMatchObject({ deviceId: name });
-    expect(locations[0]).toMatchObject({ deviceId: name });
+    expect((await rowsFor(payload.DeviceId)).device).toMatchObject({ name });
   });
 
-  it('fails unrecoverably on a device name too long to index, before touching the database', async () => {
+  it('fails unrecoverably on a device name too long, before touching the database', async () => {
     const base = uniquePayload();
-    const name = randomBytes(6000).toString('hex');
-    await expect(
-      db.execute(
-        sql`INSERT INTO paxafe_sensors (device_id, device_imei, timestamp, provider, type) VALUES (${name}, ${base.DeviceId}, 1, 'Tive', 'Active')`,
-      ),
-    ).rejects.toThrow();
-    for (const deviceName of [name, '𝄞'.repeat(256)]) {
+    for (const deviceName of [randomBytes(6000).toString('hex'), '𝄞'.repeat(256)]) {
       const payload = { ...base, DeviceName: deviceName };
       await expect(processPayload(payload)).rejects.toThrow(new UnrecoverableError('paxafe_validation_failed'));
       await expectNoRows(payload);
     }
   });
 
-  it('refuses a row without device_id', async () => {
+  it('refuses a device name over 255 characters in the table itself', async () => {
     await expect(
-      db.execute(
-        sql`INSERT INTO paxafe_sensors (device_id, device_imei, timestamp, provider, type) VALUES (NULL, '1', 1, 'Tive', 'Active')`,
-      ),
-    ).rejects.toThrow();
-    const { id } = (
-      await db
-        .insert(paxafeSensors)
-        .values({ deviceId: 'x', deviceImei: '2', timestamp: 1, provider: 'Tive', type: 'Active' })
-        .returning({ id: paxafeSensors.id })
-    )[0]!;
-    await expect(
-      db.execute(
-        sql`INSERT INTO paxafe_locations (sensor_id, device_id, device_imei, timestamp, provider, type, latitude, longitude) VALUES (${id}, NULL, '2', 1, 'Tive', 'Active', 0, 0)`,
-      ),
-    ).rejects.toThrow();
-  });
-
-  it('completes a redelivered reading as a duplicate and keeps one row each', async () => {
-    const [first, second] = duplicatePair();
-    await processPayload(first);
-    await expect(processPayload(second)).resolves.toEqual({ status: 'duplicate' });
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.objectContaining({ device_imei: first.DeviceId, timestamp: first.EntryTimeEpoch }),
-      'duplicate reading skipped',
-    );
-    const { sensors, locations } = await rowsFor(first);
-    expect(sensors).toHaveLength(1);
-    expect(locations).toHaveLength(1);
-    expect(sensors[0]!.temperature).toBe(10.078125);
+      db.insert(devices).values({
+        imei: uniquePayload().DeviceId,
+        name: 'A'.repeat(256),
+        provider: 'Tive',
+        type: 'Active',
+        firstSeenAt: 1,
+        lastSeenAt: 1,
+      }),
+    ).rejects.toMatchObject({ cause: { constraint: 'ck_devices_name_length' } });
   });
 
   describe('real unique collisions', () => {
     async function storedReading() {
       const payload = uniquePayload();
       await processPayload(payload);
-      const { sensors, locations } = await rowsFor(payload);
-      return { sensor: sensors[0]!, location: locations[0]! };
+      const { device, readings: stored } = await rowsFor(payload.DeviceId);
+      return { device: device!, reading: stored[0]! };
     }
 
-    it('fails unrecoverably on a sensor uuid collision', async () => {
-      const { sensor } = await storedReading();
+    it('fails unrecoverably on a device uuid collision', async () => {
+      const { device } = await storedReading();
       const payload = uniquePayload();
-      await expectUnrecoverable(processPayload(payload, { sensorUuid: sensor.uuid }), 'uq_paxafe_sensors_uuid');
+      await expectUnrecoverable(processPayload(payload, { deviceUuid: device.uuid }), 'uq_devices_uuid');
       await expectNoRows(payload);
     });
 
-    it('fails unrecoverably on a location uuid collision and rolls back the sensor', async () => {
-      const { location } = await storedReading();
+    it('fails unrecoverably on a reading uuid collision and rolls back the device', async () => {
+      const { reading } = await storedReading();
       const payload = uniquePayload();
-      await expectUnrecoverable(processPayload(payload, { locationUuid: location.uuid }), 'uq_paxafe_locations_uuid');
-      await expectNoRows(payload);
-    });
-
-    it('fails unrecoverably on a sensor_id collision and rolls back the sensor', async () => {
-      const { sensor } = await storedReading();
-      const payload = uniquePayload({ EntryTimeEpoch: sensor.timestamp + 1 });
-      await expectUnrecoverable(
-        processPayload(payload, { locationSensorId: sensor.id }),
-        'uq_paxafe_locations_sensor_id',
-      );
+      await expectUnrecoverable(processPayload(payload, { readingUuid: reading.uuid }), 'uq_readings_uuid');
       await expectNoRows(payload);
     });
   });
 
   it('rethrows any other database error for BullMQ to retry', async () => {
     const payload = uniquePayload();
-    const error = await processPayload(payload, { sensorUuid: 'not-a-uuid' }).catch((err: unknown) => err);
+    const error = await processPayload(payload, { readingUuid: 'not-a-uuid' }).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(UnrecoverableError);
+    await expectNoRows(payload);
+  });
+
+  it('rolls back the reading and the device when the payloads row fails, and retries', async () => {
+    const payload = { ...uniquePayload(), EntityName: 'A571\u0000992' } as TivePayload;
+    const error = await processPayload(payload).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(UnrecoverableError);
     await expectNoRows(payload);
@@ -272,5 +307,32 @@ describe('worker processor with PostgreSQL', () => {
     const payload = uniquePayload({ Battery: { Percentage: 150 } });
     await expect(processPayload(payload)).rejects.toThrow(new UnrecoverableError('paxafe_validation_failed'));
     await expectNoRows(payload);
+  });
+
+  describe('PostGIS location', () => {
+    it('stores the point at the reading longitude and latitude', async () => {
+      const payload = uniquePayload();
+      await processPayload(payload);
+      const result = await db.execute<{ geojson: { type: string; coordinates: number[] } }>(
+        sql`SELECT ST_AsGeoJSON(location)::jsonb AS geojson FROM readings`,
+      );
+      expect(result.rows[0]!.geojson).toEqual({ type: 'Point', coordinates: [-73.879285, 40.810562] });
+    });
+
+    it('returns exactly the readings within a radius', async () => {
+      const center = { Latitude: 40.810562, Longitude: -73.879285 };
+      const at = (Latitude: number, Longitude: number) => {
+        const base = uniquePayload();
+        return { ...base, Location: { ...base.Location, Latitude, Longitude } };
+      };
+      const near = [at(center.Latitude, center.Longitude), at(center.Latitude + 0.005, center.Longitude)];
+      const far = at(center.Latitude + 0.02, center.Longitude);
+      for (const payload of [...near, far]) await processPayload(payload);
+
+      const result = await db.execute<{ imei: string }>(sql`
+        SELECT d.imei FROM readings r JOIN devices d ON d.id = r.device_id
+        WHERE ST_DWithin(r.location, ST_MakePoint(${center.Longitude}, ${center.Latitude})::geography, 1000)`);
+      expect(result.rows.map((row) => row.imei).sort()).toEqual(near.map((payload) => payload.DeviceId).sort());
+    });
   });
 });

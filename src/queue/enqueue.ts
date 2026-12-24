@@ -1,7 +1,6 @@
 import { ErrorCode } from 'bullmq';
 import { sha256 } from '../lib/crypto.js';
-import { isValkeyUnavailable, ServiceUnavailableError } from '../lib/errors.js';
-import { TimeoutError, withTimeout } from '../lib/timeout.js';
+import { withValkeyTimeout } from '../lib/valkey.js';
 import type { TivePayload } from '../transform/types.js';
 import { TIVE_JOB_NAME, type TiveQueue } from './tive-queue.js';
 
@@ -31,12 +30,7 @@ async function enqueueOrRetry(queue: TiveQueue, payload: TivePayload, jobId: str
 /** Enqueues a validated payload; redeliveries of failed jobs are retried, any other existing job is left alone. */
 export async function enqueueTivePayload(queue: TiveQueue, payload: TivePayload, timeoutMs: number): Promise<string> {
   const jobId = jobIdFor(payload);
-  try {
-    // BullMQ waits for its connection internally, unbounded by the ioredis timeouts.
-    await withTimeout(enqueueOrRetry(queue, payload, jobId), timeoutMs);
-  } catch (err) {
-    if (err instanceof TimeoutError || isValkeyUnavailable(err)) throw new ServiceUnavailableError({ cause: err });
-    throw err;
-  }
+  // BullMQ waits for its connection internally, unbounded by the ioredis timeouts.
+  await withValkeyTimeout(enqueueOrRetry(queue, payload, jobId), timeoutMs);
   return jobId;
 }

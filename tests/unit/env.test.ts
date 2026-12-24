@@ -17,6 +17,8 @@ const postgres = {
 
 const api = {
   ...valkey,
+  ...postgres,
+  DATABASE_POOL_MAX: '10',
   NODE_ENV: 'development',
   LOG_LEVEL: 'info',
   HOST: '0.0.0.0',
@@ -42,10 +44,21 @@ function configErrorOf(load: () => unknown): ConfigError {
 }
 
 describe('loadApiConfig', () => {
-  it('parses a complete environment without PostgreSQL or worker variables', () => {
+  it('parses a complete environment without worker variables', () => {
     const config = loadApiConfig(api);
-    expect(config).toMatchObject({ PORT: 3000, RATE_LIMIT_MAX: 100, JOB_ATTEMPTS: 6, QUEUE_UI_ENABLED: false });
+    expect(config).toMatchObject({
+      PORT: 3000,
+      RATE_LIMIT_MAX: 100,
+      JOB_ATTEMPTS: 6,
+      QUEUE_UI_ENABLED: false,
+      POSTGRES_PORT: 5432,
+      DATABASE_POOL_MAX: 10,
+    });
     expect(Object.isFrozen(config)).toBe(true);
+  });
+
+  it.each([...Object.keys(postgres), 'DATABASE_POOL_MAX'])('fails without %s', (name) => {
+    expect(configErrorOf(() => loadApiConfig({ ...api, [name]: undefined })).variables).toEqual([name]);
   });
 
   it('requires VALKEY_URL', () => {
