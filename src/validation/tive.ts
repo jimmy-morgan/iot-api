@@ -22,7 +22,7 @@ const overlay = {
       properties: {
         Latitude: { type: 'number', minimum: -90, maximum: 90 },
         Longitude: { type: 'number', minimum: -180, maximum: 180 },
-        FormattedAddress: STORABLE_TEXT,
+        FormattedAddress: { type: ['string', 'null'], ...STORABLE_TEXT },
         WifiAccessPointUsedCount: { type: ['integer', 'null'], ...WIFI_ACCESS_POINT_COUNT },
       },
     },
