@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { toPaxafe } from '../../src/transform/tive-to-paxafe.js';
-import { validateLocation } from '../../src/validation/paxafe.js';
+import { validateLocation, validateSensor } from '../../src/validation/paxafe.js';
 import { validateTive } from '../../src/validation/tive.js';
 import { sample } from '../fixtures/sample-expectations.js';
 
@@ -34,6 +34,9 @@ describe('Tive validator', () => {
     ['fractional WifiAccessPointUsedCount', (p) => ({ ...p, Location: { ...p.Location, WifiAccessPointUsedCount: 0.4 } })],
     ['WifiAccessPointUsedCount above the integer column', (p) => ({ ...p, Location: { ...p.Location, WifiAccessPointUsedCount: 2147483648 } })],
     ['negative WifiAccessPointUsedCount', (p) => ({ ...p, Location: { ...p.Location, WifiAccessPointUsedCount: -1 } })],
+    ['a null character in DeviceId', (p) => ({ ...p, DeviceId: '86325706335058\u0000' })],
+    ['a null character in DeviceName', (p) => ({ ...p, DeviceName: 'A571\u0000992' })],
+    ['a null character in FormattedAddress', (p) => ({ ...p, Location: { ...p.Location, FormattedAddress: 'Bronx\u0000, NY' } })],
     ['string Accuracy.Meters', (p) => ({ ...p, Location: { ...p.Location, Accuracy: { Meters: '0.4' } } })],
     ['array body', (p) => [p]],
   ])('rejects %s', (_name, mutate) => {
@@ -62,6 +65,17 @@ describe('Tive validator', () => {
   it.each([0, 2147483647, null])('accepts WifiAccessPointUsedCount of %j', (count) => {
     const payload = valid();
     expect(validateTive({ ...payload, Location: { ...payload.Location, WifiAccessPointUsedCount: count } })).toBe(true);
+  });
+
+  it('accepts other control and non-ASCII characters in DeviceName and FormattedAddress', () => {
+    const payload = valid();
+    const text = { DeviceName: 'Kühl\u0001-Box ✓', Location: { ...payload.Location, FormattedAddress: 'Zürich\t8001' } };
+    expect(validateTive({ ...payload, ...text })).toBe(true);
+  });
+
+  it('accepts a null FormattedAddress', () => {
+    const payload = valid();
+    expect(validateTive({ ...payload, Location: { ...payload.Location, FormattedAddress: null } })).toBe(true);
   });
 
   it('accepts zero coordinates', () => {
@@ -98,9 +112,29 @@ describe('PAXAFE location validator', () => {
     expect(validateLocation({ ...location(), wifi_access_points: -1 })).toBe(false);
   });
 
+  it.each<[string, (l: ReturnType<typeof location>) => unknown]>([
+    ['device_id', (l) => ({ ...l, device_id: 'A571\u0000992' })],
+    ['device_imei', (l) => ({ ...l, device_imei: '86325706335058\u0000' })],
+    ['address.full_address', (l) => ({ ...l, address: { full_address: 'Bronx\u0000, NY' } })],
+  ])('rejects a null character in %s', (_name, mutate) => {
+    expect(validateLocation(mutate(location()))).toBe(false);
+  });
+
   it('leaves the committed PX location schema unchanged', () => {
     const committed = JSON.parse(schemaBytes('px-location-schema.json').toString());
     expect(committed.properties.location_accuracy.type).toEqual(['integer', 'null']);
     expect(committed.properties.battery_level.type).toEqual(['integer', 'null']);
+  });
+});
+
+describe('PAXAFE sensor validator', () => {
+  const sensor = () => toPaxafe(sample('Standard Temperature Shipment')).sensor;
+
+  it('accepts a transformed sample', () => {
+    expect(validateSensor(sensor())).toBe(true);
+  });
+
+  it.each(['device_id', 'device_imei'])('rejects a null character in %s', (field) => {
+    expect(validateSensor({ ...sensor(), [field]: 'A571\u0000992' })).toBe(false);
   });
 });

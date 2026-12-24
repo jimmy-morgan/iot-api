@@ -8,7 +8,7 @@ import { loggerOptions } from '../../src/lib/logger.js';
 import { normalizeLocationSource, toLocationRow, toPaxafe, toSensorRow } from '../../src/transform/tive-to-paxafe.js';
 import type { TivePayload } from '../../src/transform/types.js';
 import { validateLocation, validateSensor } from '../../src/validation/paxafe.js';
-import { checkDependencies, startWatchdog } from '../../src/worker/watchdog.js';
+import { createDependencyCheck, startWatchdog } from '../../src/worker/watchdog.js';
 import { sample } from '../fixtures/sample-expectations.js';
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
@@ -234,12 +234,13 @@ describe('TC-19: worker dependency watchdog', () => {
     const connection = { status: 'reconnecting', ping: vi.fn(async () => 'PONG') };
     let postgresUp = true;
     const pool = {
-      query: vi.fn(async () => {
+      connect: vi.fn(async () => {
         if (!postgresUp) throw new Error('ECONNREFUSED');
-        return { rows: [] };
+        return { query: async () => ({ rows: [] }), release: () => {} };
       }),
     };
-    const checks = () => checkDependencies({ pool, connection } as never, 50);
+    const checkDependencies = createDependencyCheck({ pool, connection } as never);
+    const checks = () => checkDependencies(50);
     const watchdog = startWatchdog({ worker, checks, logger: { info: () => {}, warn: () => {}, error: () => {} }, intervalMs: 100 });
 
     await vi.advanceTimersByTimeAsync(100);

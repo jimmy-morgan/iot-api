@@ -4,18 +4,55 @@ import type { Logger } from 'pino';
 import { withTimeout } from '../lib/timeout.js';
 
 export interface DependencyClients {
-  pool: Pick<pg.Pool, 'query'>;
+  pool: Pick<pg.Pool, 'connect'>;
   connection: Pick<Redis, 'status' | 'ping'>;
 }
 
-/** True when PostgreSQL and Valkey both answer in time. Never pings a connection that isn't ready, so pings can't pile up in its offline queue. */
-export async function checkDependencies({ pool, connection }: DependencyClients, timeoutMs: number): Promise<boolean> {
-  if (connection.status !== 'ready') return false;
+/**
+ * Returns a check that is true when PostgreSQL and Valkey both answer in time. Never pings a connection that isn't
+ * ready or still owes an earlier ping, so pings can't pile up behind a stalled Valkey.
+ */
+export function createDependencyCheck({ pool, connection }: DependencyClients): (timeoutMs: number) => Promise<boolean> {
+  let pendingPing: Promise<unknown> | undefined;
+
+  const ping = (timeoutMs: number) => {
+    pendingPing = connection.ping().finally(() => {
+      pendingPing = undefined;
+    });
+    return withTimeout(pendingPing, timeoutMs);
+  };
+
+  return async (timeoutMs) => {
+    if (connection.status !== 'ready' || pendingPing) return false;
+    try {
+      await Promise.all([selectOne(pool, timeoutMs), ping(timeoutMs)]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+// A timed-out client is destroyed rather than returned, so a stalled query can't hold the pool (or pool.end()) open.
+async function selectOne(pool: DependencyClients['pool'], timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  const connecting = pool.connect();
+  let client: pg.PoolClient;
   try {
-    await Promise.all([withTimeout(pool.query('SELECT 1'), timeoutMs), withTimeout(connection.ping(), timeoutMs)]);
-    return true;
-  } catch {
-    return false;
+    client = await withTimeout(connecting, timeoutMs);
+  } catch (err) {
+    connecting.then(
+      (late) => late.release(true),
+      () => {},
+    );
+    throw err;
+  }
+  try {
+    await withTimeout(client.query('SELECT 1'), Math.max(deadline - Date.now(), 0));
+    client.release();
+  } catch (err) {
+    client.release(true);
+    throw err;
   }
 }
 

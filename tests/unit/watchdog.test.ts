@@ -1,5 +1,7 @@
+import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkDependencies, startWatchdog } from '../../src/worker/watchdog.js';
+import { createDependencyCheck, startWatchdog } from '../../src/worker/watchdog.js';
+import { fakePostgres } from '../fixtures/fake-servers.js';
 
 function fakeWorker() {
   let paused = false;
@@ -16,35 +18,84 @@ function fakeWorker() {
 
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
-describe('checkDependencies', () => {
-  it('is unhealthy without pinging when the connection is not ready', async () => {
+const never = () => new Promise<never>(() => {});
+
+function fakePool(query: () => Promise<unknown>) {
+  const client = { query: vi.fn(query), release: vi.fn() };
+  return { client, pool: { connect: vi.fn(async () => client) } };
+}
+
+function check(pool: unknown, connection: unknown) {
+  return createDependencyCheck({ pool, connection } as never);
+}
+
+describe('createDependencyCheck', () => {
+  it('is unhealthy without pinging or querying when the connection is not ready', async () => {
     const ping = vi.fn(async () => 'PONG');
-    const query = vi.fn(async () => ({}));
-    const healthy = await checkDependencies({ pool: { query } as never, connection: { status: 'connecting', ping } as never }, 100);
-    expect(healthy).toBe(false);
+    const { pool } = fakePool(async () => ({}));
+    expect(await check(pool, { status: 'connecting', ping })(100)).toBe(false);
     expect(ping).not.toHaveBeenCalled();
+    expect(pool.connect).not.toHaveBeenCalled();
   });
 
-  it('is healthy when both checks answer', async () => {
-    const healthy = await checkDependencies(
-      { pool: { query: async () => ({}) } as never, connection: { status: 'ready', ping: async () => 'PONG' } as never },
-      100,
-    );
-    expect(healthy).toBe(true);
+  it('is healthy when both checks answer, and returns the client to the pool', async () => {
+    const { client, pool } = fakePool(async () => ({}));
+    expect(await check(pool, { status: 'ready', ping: async () => 'PONG' })(100)).toBe(true);
+    expect(client.release).toHaveBeenCalledWith();
+  });
+
+  it('destroys the probe client when its query stalls', async () => {
+    const { client, pool } = fakePool(never);
+    expect(await check(pool, { status: 'ready', ping: async () => 'PONG' })(10)).toBe(false);
+    expect(client.release).toHaveBeenCalledWith(true);
+  });
+
+  it('destroys a probe client that connects only after the timeout', async () => {
+    const client = { query: vi.fn(), release: vi.fn() };
+    let connected!: (c: typeof client) => void;
+    const pool = { connect: () => new Promise((resolve) => (connected = resolve)) };
+    expect(await check(pool, { status: 'ready', ping: async () => 'PONG' })(10)).toBe(false);
+    connected(client);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(client.release).toHaveBeenCalledWith(true);
+    expect(client.query).not.toHaveBeenCalled();
+  });
+
+  it('does not send another ping while an earlier one is outstanding', async () => {
+    let answer!: (reply: string) => void;
+    const ping = vi.fn(() => new Promise<string>((resolve) => (answer = resolve)));
+    const { pool } = fakePool(async () => ({}));
+    const checks = check(pool, { status: 'ready', ping });
+    expect(await checks(10)).toBe(false);
+    expect(await checks(10)).toBe(false);
+    expect(ping).toHaveBeenCalledTimes(1);
+    answer('PONG');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await checks(10)).toBe(false);
+    expect(ping).toHaveBeenCalledTimes(2);
   });
 
   it('times out and swallows checks that reject after the timer fired', async () => {
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);
-    const late = (ms: number) => new Promise((_, reject) => setTimeout(() => reject(new Error('late')), ms));
-    const healthy = await checkDependencies(
-      { pool: { query: () => late(30) } as never, connection: { status: 'ready', ping: () => late(30) } as never },
-      5,
-    );
-    expect(healthy).toBe(false);
+    const late = () => new Promise((_, reject) => setTimeout(() => reject(new Error('late')), 30));
+    const { pool } = fakePool(late);
+    expect(await check(pool, { status: 'ready', ping: late })(5)).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 60));
     process.off('unhandledRejection', unhandled);
     expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  it('closes a real pool connection whose query stalls, so pool.end() completes', async () => {
+    const server = await fakePostgres({ stallQueries: true });
+    const pool = new pg.Pool({ host: '127.0.0.1', port: server.port, user: 'u', database: 'd' });
+    try {
+      expect(await check(pool, { status: 'ready', ping: async () => 'PONG' })(200)).toBe(false);
+      await expect(pool.end()).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(server.closed()).toBe(1));
+    } finally {
+      await server.close();
+    }
   });
 });
 

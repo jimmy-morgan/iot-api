@@ -151,6 +151,22 @@ describe('worker processor with PostgreSQL', () => {
     await expectNoRows(payload);
   });
 
+  it('fails unrecoverably on text PostgreSQL cannot store, before touching the database', async () => {
+    const base = uniquePayload();
+    await expect(
+      db.execute(
+        sql`INSERT INTO paxafe_sensors (device_id, device_imei, timestamp, provider, type) VALUES (${'A571\u0000992'}, ${base.DeviceId}, 1, 'Tive', 'Active')`,
+      ),
+    ).rejects.toThrow();
+    for (const payload of [
+      { ...base, DeviceName: 'A571\u0000992' },
+      { ...base, Location: { ...base.Location, FormattedAddress: 'Bronx\u0000, NY' } },
+    ]) {
+      await expect(processPayload(payload)).rejects.toThrow(new UnrecoverableError('paxafe_validation_failed'));
+      await expectNoRows(payload);
+    }
+  });
+
   it('refuses a row without device_id', async () => {
     await expect(
       db.execute(

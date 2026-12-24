@@ -12,6 +12,9 @@ export type JsonSchema = AnySchemaObject;
 // wifi_access_points is a PostgreSQL integer column; a count outside it could never be stored.
 export const WIFI_ACCESS_POINT_COUNT = { minimum: 0, maximum: 2_147_483_647 } as const;
 
+// PostgreSQL text columns reject U+0000, so a string holding one could never be stored.
+export const STORABLE_TEXT = { pattern: '^[^\\u0000]*$' } as const;
+
 export function loadSchema(file: string): JsonSchema {
   const path = fileURLToPath(new URL(`../../schemas/${file}`, import.meta.url));
   return JSON.parse(readFileSync(path, 'utf8')) as JsonSchema;
