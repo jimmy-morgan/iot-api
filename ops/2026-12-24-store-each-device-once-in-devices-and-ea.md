@@ -63,7 +63,7 @@ Times stay as today: `timestamp`, `first_seen_at` and `last_seen_at` are epoch m
   - `UNRECOVERABLE_CONSTRAINTS = {'uq_devices_uuid', 'uq_readings_uuid'}`.
   - After validation, it calls `persistReading(db, { ...toDeviceAndReading(dto.sensor, dto.location), payloads: { tivePayload: job.data, paxafeSensor: dto.sensor, paxafeLocation: dto.location } }, persistOverrides)`.
   - Logging keeps only `job_id`, `device_imei` and `timestamp`, never the JSON. A duplicate stays at info level.
-- **`src/config/env.ts`**: `loadApiConfig` adds `...postgresShape` and `DATABASE_POOL_MAX: integer(1)`. Both already exist in `.env.example`, compose's `env_file` and the sandbox, and the worker already uses them, so `.env.example` doesn't change.
+- **`src/config/env.ts`**: `loadApiConfig` adds `...postgresShape` and `DATABASE_POOL_MAX: integer(1)`. A missing one makes `loadApiConfig` throw, so the API fails at startup, as the worker does. Both already exist in `.env.example`, compose's `env_file` and the sandbox, and the worker already uses them, so `.env.example` doesn't change.
 - **`src/app.ts`**:
   - `AppDeps` gains `db?: Db`.
   - `buildApp` creates `createDb(config, app.log)` when none is injected, adds `db` to `AppClients`, and in `onClose` ends the pool only if it created it.
@@ -72,11 +72,14 @@ Times stay as today: `timestamp`, `first_seen_at` and `last_seen_at` are epoch m
   - `src/server.ts` doesn't change: `app.close()` already runs `onClose`.
 - **`src/routes/webhook.ts`**: remove the two `decorateRequest` calls. Nothing else changes.
 - **`src/routes/inspect.ts`** (new): `inspectRoutes`, with four `GET` routes whose `onRequest` is `[createMarkApiKey(apiKey), webhookRateLimitHook(fastify), requireApiKey]`, like the webhook's minus the content-type check. Each route has `params` or `querystring` and `response` schemas, using Fastify's default validator, so bad input reaches `errorHandler` as 400 `validation_failed`, and only the listed fields are serialized. Contract under API contract.
+  - Fastify's default Ajv has no `ajv-formats`, so `format: 'uuid'` would be ignored and a bad value would reach PostgreSQL as a 500. Every path parameter uses an explicit `pattern`: `job_id` `^tive-[0-9a-f]{64}$`, `imei` `^[0-9]{15}$`, and `uuid` `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`. `limit` is `type: 'integer'`, `minimum: 1`, `maximum: 100`, `default: 20`.
+  - Response schemas are compiled by fast-json-stringify, which turns a free-form object into `{}` and a `null` scalar into `0` or `''` unless the schema says otherwise. So `payloads.tive_payload` (`type: ['object', 'null']`), `payloads.paxafe_sensor` and `payloads.paxafe_location` set `additionalProperties: true`. `location` is `['object', 'null']` with `additionalProperties: true`. Every nullable column is declared nullable: `['number', 'null']` for the double precision columns, `['integer', 'null']` for `wifi_access_points`, and `['string', 'null']` for the text columns and for the job's `outcome`, `device_uuid`, `reading_uuid` and `failure_reason`.
 - **`src/queue/job-status.ts`** (new): `getJobStatus(queue, jobId, timeoutMs)`, which calls `queue.getJob` and `job.getState()` inside `withTimeout`. A timeout or `isValkeyUnavailable` becomes `ServiceUnavailableError`, as in `enqueue.ts`. `mapJobStatus(job, state)` is a pure function, unit-tested:
   - `delayed`, `prioritized` and `waiting-children` all report as `waiting`.
+  - `getState()` returns `'unknown'` when the job is evicted or removed between `getJob` and `getState`. `getJobStatus` then returns `null`, like a job that isn't found, and the route answers 404 `not_found`.
   - A completed job's `returnvalue` becomes `stored` with the UUIDs, or `duplicate`. A return value from before the deploy (`sensor_uuid`, `location_uuid`) maps `sensor_uuid` to `reading_uuid`, since the migration kept that UUID, and `device_uuid` to `null`.
   - A failed job's `failedReason` is passed through only if it matches `^(paxafe_transform_failed|paxafe_validation_failed|persist_conflict:[a-z_]+)$`. Anything else becomes `persist_failed`, because a retried database error's message embeds bound parameters.
-- **`src/db/readings.ts`** (new): `findReadings(db, { limit })`, `findReadingByUuid(db, uuid)`, `findDeviceByImei(db, imei)` and `findDeviceReadings(db, deviceId, limit)`. Each is one Drizzle select of `readings` `JOIN devices` `LEFT JOIN reading_payloads`, with `location` selected as ``sql`ST_AsGeoJSON(${readings.location})::jsonb` ``, mapped to the response shape. Drizzle binds every value as a parameter (ASVS V5.3.4). A `DrizzleQueryError` whose `cause` has a socket code from `lib/errors.ts`, or pg's pool `timeout exceeded when trying to connect`, becomes `ServiceUnavailableError`. Other errors are rethrown unchanged.
+- **`src/db/readings.ts`** (new): `findReadings(db, { limit })`, `findReadingByUuid(db, uuid)`, `findDeviceByImei(db, imei)` and `findDeviceReadings(db, deviceId, limit)`. Each is one Drizzle select of `readings` `JOIN devices` `LEFT JOIN reading_payloads`, with `location` selected as ``sql`ST_AsGeoJSON(${readings.location})::jsonb` ``, mapped to the response shape. Drizzle binds every value as a parameter (ASVS V5.3.4). A classifier inspects both a `DrizzleQueryError`'s `cause` and an unwrapped error, and maps these to `ServiceUnavailableError`: a socket code from `lib/errors.ts`; a PostgreSQL SQLSTATE starting with `08` or equal to `57P01`, `57P02`, `57P03` or `53300`; and the pg or pg-pool messages `timeout exceeded when trying to connect`, `Connection terminated unexpectedly`, `Connection terminated due to connection timeout` and `Cannot use a pool after calling end on the pool`. Other errors are rethrown unchanged.
 - **README**:
   - Data model: the three tables, the generated `location` and its GiST index, idempotency on `(device_id, timestamp)`, and device details updating only from a newer reading.
   - Migrations: production needs the PostGIS extension available (RDS and most hosted PostgreSQL offer it), and the migration role must be allowed to create it (superuser, or `rds_superuser` on RDS). An existing local volume needs `docker compose build postgres` before it's started again.
@@ -127,7 +130,7 @@ Times stay as today: `timestamp`, `first_seen_at` and `last_seen_at` are epoch m
     3. On `accepted`: when the returned `job_id` is in `seenJobs` it shows the repeat message. Otherwise it runs `waitForJob`, and for `stored` it also calls `getReading` for the PAXAFE JSON.
     4. Appends the `job_id` to `seenJobs`, keeping the last 20 well-formed IDs and dropping any others.
     5. Renders with `lastBody = body` and the latest readings.
-  - `POST /resend`: sends the hidden `lastBody` string as-is, then handles the result like `/send`. A missing or blank `lastBody` renders 400 with "Nothing to resend" and sends nothing.
+  - `POST /resend`: sends the hidden `lastBody` string as-is, then handles the result like `/send`. A missing or blank `lastBody` renders 400 with "Nothing to resend" and sends nothing. The pretty-printed "Payload sent" wraps `JSON.parse` in a `try`/`catch` and shows the raw string unchanged when it isn't valid JSON, so a tampered `lastBody` still gets the API's 400 and never a sender 500.
   - The 16 KB body limit stays. The compact payload, URL-encoded, plus 20 job IDs is under 6 KB.
 - **`src/views.ts`**:
   - Remove `errors`, `.invalid`, `.field-error` and `.form-errors`.
@@ -138,13 +141,13 @@ Times stay as today: `timestamp`, `first_seen_at` and `last_seen_at` are epoch m
 
 ## API contract
 
-All four routes are read-only and use the webhook's key and rate-limit hooks, in the same order. A missing or wrong key gets 401 `{ "error": "unauthorized" }`, and they share the webhook's 429 and 503 behavior. A malformed parameter gets 400 `{ "error": "validation_failed", "message": "…" }`, and an unknown one gets 404 `{ "error": "not_found" }`. Internal `id`s are never returned.
+All four routes are read-only and use the webhook's key and rate-limit hooks, in the same order. A missing or wrong key gets 401 `{ "error": "unauthorized" }`, and they share the webhook's 429 and 503 behavior. A malformed parameter gets 400 `{ "error": "validation_failed", "message": "…" }`, and an unknown one gets 404 `{ "error": "not_found" }`. A job that disappears while it is being read also gets 404. Internal `id`s are never returned.
 
 | Route | Validation | 200 body |
 |---|---|---|
 | `GET /api/jobs/:job_id` | `job_id` matches `^tive-[0-9a-f]{64}$` | `{ "job_id", "state": "waiting"\|"active"\|"completed"\|"failed", "outcome": "stored"\|"duplicate"\|"failed"\|null, "device_uuid"?, "reading_uuid"?, "failure_reason"? }` |
 | `GET /api/readings?limit=N` | `limit` is an integer from 1 to 100, default 20 | `{ "readings": [Reading] }`, the most recently stored first (`readings.id DESC`) |
-| `GET /api/readings/:uuid` | `uuid` is a UUID (case-insensitive) | `Reading` |
+| `GET /api/readings/:uuid` | `uuid` matches the case-insensitive UUID pattern above | `Reading` |
 | `GET /api/devices/:imei/readings?limit=N` | `imei` matches `^[0-9]{15}$` (the Tive `DeviceId` pattern); `limit` as above | `{ "readings": [Reading] }`, newest `timestamp` first. 404 when no device has that IMEI |
 
 `Reading`:
@@ -293,17 +296,19 @@ Colors: the panels keep the existing `PANEL_COLORS` (accepted green, rejected re
 - A helper resets the test DB (`DROP EXTENSION IF EXISTS postgis CASCADE`, then drop and recreate `public`, then drop `drizzle`) and applies only `0000_init` from a temporary folder holding that file and a one-entry journal. Each test ends by applying all migrations, so later files see the normal schema.
 - Empty database, with `postgis` dropped first: `0001` applies, the extension exists, and all three tables are empty.
 - Populated database: seed `0000` with two IMEIs and these cases:
-  - three readings for one IMEI, with different names, where the two latest share a `timestamp` (the higher `id` wins);
+  - three readings for one IMEI with different names and distinct timestamps, inserted out of chronological order (the newest `timestamp` has the lowest `id`), so that `timestamp DESC` selection is tested. The old and new unique keys forbid two rows with the same IMEI and `timestamp`;
   - nulls, zeros, 0.4 accuracy and 87.5 battery;
   - accelerometer values all null on one row and partly null on another.
 
   Then `0001` gives:
   - `readings` count = old `paxafe_sensors` count, and `reading_payloads` count = `readings` count;
   - each reading's `uuid` equals its sensor row's, it's linked to the device with its IMEI, and every column equals the old value (nulls null, zeros 0, fractions kept);
-  - device `name`, `provider` and `type` come from the latest row, with ties going to the highest `id`, and `first_seen_at` and `last_seen_at` are the min and max;
+  - device `name`, `provider` and `type` come from the row with the newest `timestamp`, not the highest `id`, and `first_seen_at` and `last_seen_at` are the min and max;
   - `tive_payload` is null;
   - `paxafe_sensor` and `paxafe_location` deep-equal `toPaxafe` output rebuilt from the same values, and pass `validateSensor` and `validateLocation`;
   - the old tables are gone.
+
+  The `id DESC` tie-break can't occur in either schema, so it's tested on the migration's `DISTINCT ON … ORDER BY device_imei, timestamp DESC, id DESC` query alone, run against a temporary table without the unique constraint.
 
 **api worker** (`tests/integration/worker/processor.test.ts`, rewritten; `beforeEach` runs `TRUNCATE reading_payloads, readings, devices RESTART IDENTITY`; a `rowsFor(imei)` helper reads the device, its readings and their payloads):
 - A full payload creates one device and one reading with every value in its column, and the result is `{ stored, device_uuid, reading_uuid }` with v7 UUIDs. The payloads row's `tive_payload` equals the job data, and `paxafe_sensor` and `paxafe_location` equal `toPaxafe` output and pass both validators.
@@ -317,18 +322,18 @@ Colors: the panels keep the existing `PANEL_COLORS` (accepted green, rejected re
 
 **api inspection** (`tests/integration/inspect.test.ts`, `buildTestApp` with `db` pointed at the test DB via `testDbEnv`; seeded through the processor):
 - Each route returns 401 with no key and with a wrong key. Over `RATE_LIMIT_MAX` it returns 429 with `Retry-After`.
-- Jobs: an enqueued job gives `waiting`. After `job.moveToCompleted` with a stored return value it gives `completed`, `stored` and the UUIDs. A duplicate return value gives `duplicate`, and a legacy return value gives `reading_uuid` = `sensor_uuid`. Failed with `paxafe_validation_failed` returns that reason, and failed with a Drizzle message returns `persist_failed`. An unknown well-formed ID is 404 `not_found`, and `tive-xyz` is 400.
+- Jobs: an enqueued job gives `waiting`. Other states come from a short-lived BullMQ `Worker` with a stubbed processor, never from `moveToCompleted` or `moveToFailed` on a waiting job, which BullMQ rejects or retries. A stored return value gives `completed`, `stored` and the UUIDs. A duplicate return value gives `duplicate`, and a legacy return value gives `reading_uuid` = `sensor_uuid`. A processor that throws `UnrecoverableError('paxafe_validation_failed')` gives `failed` with that reason. A processor that throws a plain Drizzle-style error on a job enqueued with `attempts: 1` gives `failed` with `persist_failed`. A removed job gives 404. An unknown well-formed ID is 404 `not_found`, and `tive-xyz` is 400.
 - Redelivery: posting the same payload twice to the webhook returns the same `job_id`. After the processor runs once, `GET /api/readings` shows one reading. Removing the job and redelivering, then processing, gives `duplicate`, and there's still one reading.
 - `GET /api/readings/:uuid` returns the device, the columns, a GeoJSON Point and the three documents. Unknown is 404, and `not-a-uuid` is 400.
 - `limit`: no `limit` returns 20 of 25 seeded, most recently stored first. `100` is accepted, and `0`, `101`, `1.5` and `abc` are 400.
 - `GET /api/devices/:imei/readings` lists that device only, newest timestamp first. An unknown IMEI is 404, and `12ab` is 400.
-- A stopped pool (`pool.end()` on an injected Db) gives 503 `service_unavailable`.
+- A stopped pool (`pool.end()` on an injected Db) gives 503 `service_unavailable`. The classifier is also unit-tested on each listed message and SQLSTATE, bare and wrapped in a `DrizzleQueryError`, and on a `TypeError`, which is rethrown.
 - The request log for a `GET /api/readings` with a key shows `x-api-key` redacted.
 
 **api unit**:
 - `processor.test.ts`: classification for `uq_readings_device_ts`, `uq_devices_uuid`, `uq_readings_uuid`, the old names (now `retry`) and wrapped `cause`.
 - `tive-to-paxafe.test.ts`: `toDeviceAndReading` mapping.
-- `job-status.test.ts`: the `mapJobStatus` state, outcome and reason whitelist.
+- `job-status.test.ts`: the `mapJobStatus` state, outcome and reason whitelist, and `'unknown'` giving `null`.
 - `env.test.ts`: `loadApiConfig` fails without each `POSTGRES_*` and `DATABASE_POOL_MAX`.
 
 **sender** (vitest, injected `sendPayload`, `inspect`, `sleep` and `now`):
@@ -343,7 +348,7 @@ Colors: the panels keep the existing `PANEL_COLORS` (accepted green, rejected re
   - `GET /?preset=<name>` fills each preset's values and shows its expectation, and an unknown preset shows the defaults;
   - a stored job shows `stored` and both JSON blocks;
   - a `job_id` already in `seenJobs` shows "Duplicate: same job as the previous send, nothing new stored" without polling;
-  - `/resend` passes `lastBody` byte for byte to `sendPayload`, and a blank `lastBody` is 400 and sends nothing;
+  - `/resend` passes `lastBody` byte for byte to `sendPayload`, a blank `lastBody` is 400 and sends nothing, and a non-JSON `lastBody` is still sent and rendered raw, not a 500;
   - polling stops at about 3 s with "Still queued";
   - an inspection 401, 429 or timeout still shows the webhook result plus "Result unavailable";
   - latest readings shows rows, "No readings stored yet.", or the unavailable line;
