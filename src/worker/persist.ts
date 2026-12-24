@@ -1,33 +1,55 @@
+import { sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Db } from '../db/client.js';
-import { paxafeLocations, paxafeSensors, type NewLocationRow, type NewSensorRow } from '../db/schema.js';
+import { devices, readingPayloads, readings, type NewDevice, type NewReading } from '../db/schema.js';
+import type { PaxafeLocation, PaxafeSensor, TivePayload } from '../transform/types.js';
 
-export interface PersistRows {
-  sensor: NewSensorRow;
-  location: Omit<NewLocationRow, 'sensorId'>;
+export interface PersistInput {
+  device: NewDevice;
+  reading: Omit<NewReading, 'deviceId'>;
+  payloads: { tivePayload: TivePayload; paxafeSensor: PaxafeSensor; paxafeLocation: PaxafeLocation };
 }
 
 /** Test-only collision hooks; never read from job data. */
 export interface PersistOverrides {
-  sensorUuid?: string;
-  locationUuid?: string;
-  locationSensorId?: number;
+  deviceUuid?: string;
+  readingUuid?: string;
 }
 
-export type PersistResult = { status: 'duplicate' } | { status: 'stored'; sensor_uuid: string; location_uuid: string };
+export type PersistResult =
+  | { status: 'duplicate' }
+  | { status: 'stored'; device_uuid: string; reading_uuid: string };
 
-export function persistReading(db: Db, rows: PersistRows, overrides: PersistOverrides = {}): Promise<PersistResult> {
+// Strictly newer, so a duplicate or late delivery never overwrites the device's details.
+const fromNewerReading = (column: AnyPgColumn) =>
+  sql`CASE WHEN excluded.last_seen_at > ${devices.lastSeenAt} THEN excluded.${sql.identifier(column.name)} ELSE ${column} END`;
+
+export function persistReading(db: Db, input: PersistInput, overrides: PersistOverrides = {}): Promise<PersistResult> {
   return db.transaction(async (tx) => {
-    const [sensor] = await tx
-      .insert(paxafeSensors)
-      .values({ ...rows.sensor, uuid: overrides.sensorUuid })
-      .onConflictDoNothing({ target: [paxafeSensors.deviceImei, paxafeSensors.timestamp] })
-      .returning({ id: paxafeSensors.id, uuid: paxafeSensors.uuid });
-    if (!sensor) return { status: 'duplicate' } as const;
+    // No WHERE on DO UPDATE, so RETURNING yields the device for out-of-order and duplicate readings too.
+    const [device] = await tx
+      .insert(devices)
+      .values({ ...input.device, uuid: overrides.deviceUuid })
+      .onConflictDoUpdate({
+        target: devices.imei,
+        set: {
+          name: fromNewerReading(devices.name),
+          provider: fromNewerReading(devices.provider),
+          type: fromNewerReading(devices.type),
+          lastSeenAt: fromNewerReading(devices.lastSeenAt),
+          firstSeenAt: sql`LEAST(${devices.firstSeenAt}, excluded.first_seen_at)`,
+        },
+      })
+      .returning({ id: devices.id, uuid: devices.uuid });
 
-    const [location] = await tx
-      .insert(paxafeLocations)
-      .values({ ...rows.location, sensorId: overrides.locationSensorId ?? sensor.id, uuid: overrides.locationUuid })
-      .returning({ uuid: paxafeLocations.uuid });
-    return { status: 'stored', sensor_uuid: sensor.uuid, location_uuid: location!.uuid } as const;
+    const [reading] = await tx
+      .insert(readings)
+      .values({ ...input.reading, deviceId: device!.id, uuid: overrides.readingUuid })
+      .onConflictDoNothing({ target: [readings.deviceId, readings.timestamp] })
+      .returning({ id: readings.id, uuid: readings.uuid });
+    if (!reading) return { status: 'duplicate' } as const;
+
+    await tx.insert(readingPayloads).values({ readingId: reading.id, ...input.payloads });
+    return { status: 'stored', device_uuid: device!.uuid, reading_uuid: reading.uuid } as const;
   });
 }

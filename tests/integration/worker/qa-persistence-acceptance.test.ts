@@ -3,7 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadMigrateConfig } from '../../../src/config/env.js';
 import { createDb } from '../../../src/db/client.js';
-import { paxafeLocations, paxafeSensors } from '../../../src/db/schema.js';
+import { devices, readings } from '../../../src/db/schema.js';
 import type { TivePayload } from '../../../src/transform/types.js';
 import type { PersistOverrides } from '../../../src/worker/persist.js';
 import { createProcessor } from '../../../src/worker/processor.js';
@@ -21,9 +21,9 @@ function processPayload(payload: TivePayload, persistOverrides?: PersistOverride
 }
 
 async function rowsFor(payload: TivePayload) {
-  const sensors = await db.select().from(paxafeSensors).where(eq(paxafeSensors.deviceImei, payload.DeviceId));
-  const locations = await db.select().from(paxafeLocations).where(eq(paxafeLocations.deviceImei, payload.DeviceId));
-  return { sensors, locations };
+  const found = await db.select().from(devices).where(eq(devices.imei, payload.DeviceId));
+  const stored = found[0] ? await db.select().from(readings).where(eq(readings.deviceId, found[0].id)) : [];
+  return { devices: found, readings: stored };
 }
 
 async function rejection(promise: Promise<unknown>) {
@@ -35,7 +35,7 @@ async function rejection(promise: Promise<unknown>) {
 
 beforeEach(async () => {
   logger.info.mockClear();
-  await db.execute(sql`TRUNCATE paxafe_locations, paxafe_sensors RESTART IDENTITY`);
+  await db.execute(sql`TRUNCATE reading_payloads, readings, devices RESTART IDENTITY`);
 });
 
 afterAll(async () => {
@@ -43,31 +43,34 @@ afterAll(async () => {
 });
 
 describe('worker persistence acceptance', () => {
-  it('TC-14: stores a GPS sample as one linked sensor and location row with numeric ids and database UUIDv7s', async () => {
+  it('TC-14: stores a GPS sample as one device and one linked reading with numeric ids and database UUIDv7s', async () => {
     const payload: TivePayload = {
       ...sample('GPS Location Shipment'),
       DeviceId: uniquePayload().DeviceId,
     };
     const result = await processPayload(payload);
 
-    const { sensors, locations } = await rowsFor(payload);
-    expect(sensors).toHaveLength(1);
-    expect(locations).toHaveLength(1);
-    const [sensor, location] = [sensors[0]!, locations[0]!];
-    expect(result).toEqual({ status: 'stored', sensor_uuid: sensor.uuid, location_uuid: location.uuid });
-    expect(typeof sensor.id).toBe('number');
-    expect(typeof location.id).toBe('number');
-    expect(location.sensorId).toBe(sensor.id);
-    expect(sensor.uuid).toMatch(UUID_V7);
-    expect(location.uuid).toMatch(UUID_V7);
-    expect(location.uuid).not.toBe(sensor.uuid);
+    const { devices: found, readings: stored } = await rowsFor(payload);
+    expect(found).toHaveLength(1);
+    expect(stored).toHaveLength(1);
+    const [device, reading] = [found[0]!, stored[0]!];
+    expect(result).toEqual({ status: 'stored', device_uuid: device.uuid, reading_uuid: reading.uuid });
+    expect(typeof device.id).toBe('number');
+    expect(typeof reading.id).toBe('number');
+    expect(reading.deviceId).toBe(device.id);
+    expect(device.uuid).toMatch(UUID_V7);
+    expect(reading.uuid).toMatch(UUID_V7);
 
-    expect(sensor).toMatchObject({
-      deviceId: 'B234567',
-      deviceImei: payload.DeviceId,
-      timestamp: 1739302046000,
+    expect(device).toMatchObject({
+      imei: payload.DeviceId,
+      name: 'B234567',
       provider: 'Tive',
       type: 'Active',
+      firstSeenAt: 1739302046000,
+      lastSeenAt: 1739302046000,
+    });
+    expect(reading).toMatchObject({
+      timestamp: 1739302046000,
       temperature: 4.5,
       humidity: 55.3,
       lightLevel: 125.5,
@@ -75,13 +78,6 @@ describe('worker persistence acceptance', () => {
       accelerometerY: -0.25,
       accelerometerZ: 0.98,
       accelerometerMagnitude: 1.012,
-    });
-    expect(location).toMatchObject({
-      deviceId: 'B234567',
-      deviceImei: payload.DeviceId,
-      timestamp: 1739302046000,
-      provider: 'Tive',
-      type: 'Active',
       latitude: 37.7749,
       longitude: -122.4194,
       locationAccuracy: 5,
@@ -94,62 +90,57 @@ describe('worker persistence acceptance', () => {
     });
   });
 
-  it('TC-14: has the unique and lookup indexes the data model names', async () => {
+  it('TC-14: has the unique, foreign-key and spatial indexes the data model names', async () => {
     const constraints = await db.execute(
-      sql`SELECT conname FROM pg_constraint WHERE conrelid IN ('paxafe_sensors'::regclass, 'paxafe_locations'::regclass)`,
+      sql`SELECT conname FROM pg_constraint WHERE conrelid IN ('devices'::regclass, 'readings'::regclass, 'reading_payloads'::regclass)`,
     );
     expect(constraints.rows.map((row) => row.conname)).toEqual(
       expect.arrayContaining([
-        'uq_paxafe_sensors_uuid',
-        'uq_paxafe_sensors_imei_ts',
-        'uq_paxafe_locations_uuid',
-        'uq_paxafe_locations_imei_ts',
-        'uq_paxafe_locations_sensor_id',
-        'fk_paxafe_locations_sensor_id',
+        'uq_devices_uuid',
+        'uq_devices_imei',
+        'ck_devices_name_length',
+        'uq_readings_uuid',
+        'uq_readings_device_ts',
+        'fk_readings_device_id',
+        'fk_reading_payloads_reading_id',
       ]),
     );
-    const indexes = await db.execute(
-      sql`SELECT indexname FROM pg_indexes WHERE tablename IN ('paxafe_sensors', 'paxafe_locations')`,
-    );
-    expect(indexes.rows.map((row) => row.indexname)).toEqual(
-      expect.arrayContaining(['ix_paxafe_sensors_device_ts', 'ix_paxafe_locations_device_ts']),
-    );
+    const indexes = await db.execute(sql`SELECT indexname FROM pg_indexes WHERE tablename = 'readings'`);
+    expect(indexes.rows.map((row) => row.indexname)).toEqual(expect.arrayContaining(['ix_readings_location']));
   });
 
-  it('TC-15: completes the same (device_imei, timestamp) as a duplicate and keeps the first reading', async () => {
+  it('TC-15: completes the same (device, timestamp) as a duplicate and keeps the first reading', async () => {
     const [first, second] = duplicatePair();
     await processPayload(first);
 
     await expect(processPayload(second)).resolves.toEqual({ status: 'duplicate' });
     expect(logger.info).toHaveBeenCalled();
-    const { sensors, locations } = await rowsFor(first);
-    expect(sensors).toHaveLength(1);
-    expect(locations).toHaveLength(1);
-    expect(sensors[0]!.temperature).toBe(first.Temperature!.Celsius);
+    const { devices: found, readings: stored } = await rowsFor(first);
+    expect(found).toHaveLength(1);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.temperature).toBe(first.Temperature!.Celsius);
   });
 
-  it('TC-16: fails unrecoverably on uuid and sensor_id collisions and leaves no partial rows', async () => {
+  it('TC-16: fails unrecoverably on uuid collisions and leaves no partial rows', async () => {
     const stored = uniquePayload();
     await processPayload(stored);
-    const { sensors, locations } = await rowsFor(stored);
-    const [sensor, location] = [sensors[0]!, locations[0]!];
+    const { devices: found, readings: storedReadings } = await rowsFor(stored);
 
     const attempts: [PersistOverrides, string, TivePayload][] = [
-      [{ sensorUuid: sensor.uuid }, 'uq_paxafe_sensors_uuid', uniquePayload()],
-      [{ locationUuid: location.uuid }, 'uq_paxafe_locations_uuid', uniquePayload()],
-      [{ locationSensorId: sensor.id }, 'uq_paxafe_locations_sensor_id', uniquePayload()],
+      [{ deviceUuid: found[0]!.uuid }, 'uq_devices_uuid', uniquePayload()],
+      [{ readingUuid: storedReadings[0]!.uuid }, 'uq_readings_uuid', uniquePayload()],
     ];
     for (const [overrides, constraint, payload] of attempts) {
       const error = await rejection(processPayload(payload, overrides));
       expect(error).toBeInstanceOf(UnrecoverableError);
       expect((error as Error).message).toContain(constraint);
-      expect(await rowsFor(payload)).toEqual({ sensors: [], locations: [] });
+      expect(await rowsFor(payload)).toEqual({ devices: [], readings: [] });
     }
   });
 
   it('TC-16: rethrows other database errors as retryable and stops unmappable payloads as unrecoverable', async () => {
     const retryable = uniquePayload();
-    const dbError = await rejection(processPayload(retryable, { sensorUuid: 'not-a-uuid' }));
+    const dbError = await rejection(processPayload(retryable, { readingUuid: 'not-a-uuid' }));
     expect(dbError).toBeInstanceOf(Error);
     expect(dbError).not.toBeInstanceOf(UnrecoverableError);
 
@@ -157,7 +148,7 @@ describe('worker persistence acceptance', () => {
     const validationError = await rejection(processPayload(invalid));
     expect(validationError).toBeInstanceOf(UnrecoverableError);
 
-    expect(await rowsFor(retryable)).toEqual({ sensors: [], locations: [] });
-    expect(await rowsFor(invalid)).toEqual({ sensors: [], locations: [] });
+    expect(await rowsFor(retryable)).toEqual({ devices: [], readings: [] });
+    expect(await rowsFor(invalid)).toEqual({ devices: [], readings: [] });
   });
 });

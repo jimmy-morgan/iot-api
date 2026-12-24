@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeLocationSource, toPaxafe } from '../../src/transform/tive-to-paxafe.js';
+import { normalizeLocationSource, toDeviceAndReading, toPaxafe } from '../../src/transform/tive-to-paxafe.js';
 import type { TivePayload } from '../../src/transform/types.js';
 import { sample } from '../fixtures/sample-expectations.js';
 
@@ -109,6 +109,51 @@ describe('toPaxafe', () => {
     });
     expect(location.location_accuracy).toBe(0.4);
     expect(location.battery_level).toBe(87.5);
+  });
+});
+
+describe('toDeviceAndReading', () => {
+  it('maps the DTOs to a device seen at the reading time and a reading with every value', () => {
+    const { sensor, location } = toPaxafe(sample('Standard Temperature Shipment'));
+    expect(toDeviceAndReading(sensor, location)).toEqual({
+      device: {
+        imei: '863257063350583',
+        name: 'A571992',
+        provider: 'Tive',
+        type: 'Active',
+        firstSeenAt: 1739215646000,
+        lastSeenAt: 1739215646000,
+      },
+      reading: {
+        timestamp: 1739215646000,
+        temperature: 10.078125,
+        humidity: 38.70000076293945,
+        lightLevel: 0,
+        accelerometerX: -0.5625,
+        accelerometerY: -0.4375,
+        accelerometerZ: 0.6875,
+        accelerometerMagnitude: 0.9901862198596787,
+        latitude: 40.810562,
+        longitude: -73.879285,
+        locationAccuracy: 23,
+        locationAccuracyCategory: null,
+        locationSource: 'WiFi',
+        fullAddress: '114 Hunts Point Market, Bronx, NY 10474, USA',
+        batteryLevel: 65,
+        cellularDbm: -100,
+        wifiAccessPoints: 5,
+      },
+    });
+  });
+
+  it('maps a missing accelerometer to null columns', () => {
+    const { sensor, location } = toPaxafe(minimal);
+    expect(toDeviceAndReading(sensor, location).reading).toMatchObject({
+      accelerometerX: null,
+      accelerometerY: null,
+      accelerometerZ: null,
+      accelerometerMagnitude: null,
+    });
   });
 });
 

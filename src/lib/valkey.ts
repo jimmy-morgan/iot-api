@@ -1,7 +1,8 @@
 import { Redis, type RedisOptions } from 'ioredis';
 import type { Logger } from 'pino';
 import type { ValkeyConfig } from '../config/env.js';
-import { withTimeout } from './timeout.js';
+import { isValkeyUnavailable, ServiceUnavailableError } from './errors.js';
+import { TimeoutError, withTimeout } from './timeout.js';
 
 export type ValkeyRole = 'rateLimit' | 'queue' | 'worker';
 
@@ -41,6 +42,16 @@ export function waitUntilReady(client: Redis, timeoutMs: number): Promise<void> 
     }, timeoutMs);
     client.once('ready', onReady);
   });
+}
+
+/** Bounds a Valkey call and turns a timeout or outage into a 503. */
+export async function withValkeyTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  try {
+    return await withTimeout(promise, timeoutMs);
+  } catch (err) {
+    if (err instanceof TimeoutError || isValkeyUnavailable(err)) throw new ServiceUnavailableError({ cause: err });
+    throw err;
+  }
 }
 
 export async function closeValkeyClient(client: Redis): Promise<void> {

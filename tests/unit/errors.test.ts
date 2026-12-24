@@ -1,7 +1,8 @@
 import Fastify from 'fastify';
 import { MaxRetriesPerRequestError, ReplyError } from 'ioredis';
 import { describe, expect, it } from 'vitest';
-import { errorHandler, isValkeyUnavailable, RateLimitedError } from '../../src/lib/errors.js';
+import { DrizzleQueryError } from 'drizzle-orm';
+import { errorHandler, isPostgresUnavailable, isValkeyUnavailable, RateLimitedError } from '../../src/lib/errors.js';
 
 function socketError(code: string) {
   return Object.assign(new Error(`connect ${code}`), { code });
@@ -28,6 +29,33 @@ describe('isValkeyUnavailable', () => {
     ['non-error', 'Connection is closed.'],
   ])('is false for %s', (_name, err) => {
     expect(isValkeyUnavailable(err)).toBe(false);
+  });
+});
+
+describe('isPostgresUnavailable', () => {
+  const pgError = (code: string) => Object.assign(new Error(`pg ${code}`), { code });
+
+  it.each([
+    ['ECONNREFUSED', socketError('ECONNREFUSED')],
+    ['SQLSTATE 08006', pgError('08006')],
+    ...['57P01', '57P02', '57P03', '53300'].map((code) => [`SQLSTATE ${code}`, pgError(code)] as [string, Error]),
+    ['connect timeout', new Error('timeout exceeded when trying to connect')],
+    ['lost connection', new Error('Connection terminated unexpectedly')],
+    ['connection timeout', new Error('Connection terminated due to connection timeout')],
+    ['ended pool', new Error('Cannot use a pool after calling end on the pool')],
+  ])('is true for %s, bare or wrapped by Drizzle', (_name, err) => {
+    expect(isPostgresUnavailable(err)).toBe(true);
+    expect(isPostgresUnavailable(new DrizzleQueryError('select ...', [], err))).toBe(true);
+  });
+
+  it.each([
+    ['TypeError', new TypeError('x is not a function')],
+    ['undefined table', pgError('42P01')],
+    ['unique violation', pgError('23505')],
+    ['non-error', 'Connection terminated unexpectedly'],
+  ])('is false for %s, bare or wrapped by Drizzle', (_name, err) => {
+    expect(isPostgresUnavailable(err)).toBe(false);
+    expect(isPostgresUnavailable(new DrizzleQueryError('select ...', [], err as Error))).toBe(false);
   });
 });
 

@@ -1,18 +1,14 @@
 import { UnrecoverableError, type Job } from 'bullmq';
 import type { Logger } from 'pino';
 import type { Db } from '../db/client.js';
-import { toLocationRow, toPaxafe, toSensorRow } from '../transform/tive-to-paxafe.js';
+import { toDeviceAndReading, toPaxafe } from '../transform/tive-to-paxafe.js';
 import type { TivePayload } from '../transform/types.js';
 import { validateLocation, validateSensor } from '../validation/paxafe.js';
 import { persistReading, type PersistOverrides, type PersistResult } from './persist.js';
 
 const UNIQUE_VIOLATION = '23505';
-const DUPLICATE_CONSTRAINTS = new Set(['uq_paxafe_sensors_imei_ts', 'uq_paxafe_locations_imei_ts']);
-const UNRECOVERABLE_CONSTRAINTS = new Set([
-  'uq_paxafe_sensors_uuid',
-  'uq_paxafe_locations_uuid',
-  'uq_paxafe_locations_sensor_id',
-]);
+const DUPLICATE_CONSTRAINTS = new Set(['uq_readings_device_ts']);
+const UNRECOVERABLE_CONSTRAINTS = new Set(['uq_devices_uuid', 'uq_readings_uuid']);
 
 export type PersistErrorClass = 'duplicate' | 'unrecoverable' | 'retry';
 
@@ -69,8 +65,11 @@ export function createProcessor({ db, logger, persistOverrides }: ProcessorDeps)
     }
 
     try {
-      const rows = { sensor: toSensorRow(dto.sensor), location: toLocationRow(dto.location) };
-      const result = await persistReading(db, rows, persistOverrides);
+      const input = {
+        ...toDeviceAndReading(dto.sensor, dto.location),
+        payloads: { tivePayload: job.data, paxafeSensor: dto.sensor, paxafeLocation: dto.location },
+      };
+      const result = await persistReading(db, input, persistOverrides);
       if (result.status === 'duplicate') logger.info(context, 'duplicate reading skipped');
       return result;
     } catch (err) {

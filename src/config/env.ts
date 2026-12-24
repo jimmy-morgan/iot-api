@@ -84,6 +84,8 @@ export function loadApiConfig(env: Env = process.env) {
     {
       ...baseShape,
       ...valkeyShape,
+      ...postgresShape,
+      DATABASE_POOL_MAX: integer(1),
       HOST: nonBlank,
       PORT: port,
       TRUST_PROXY: trustProxy,

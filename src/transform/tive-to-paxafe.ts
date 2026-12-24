@@ -1,4 +1,4 @@
-import type { NewLocationRow, NewSensorRow } from '../db/schema.js';
+import type { NewDevice, NewReading } from '../db/schema.js';
 import type { LocationSource, PaxafeLocation, PaxafeSensor, TivePayload } from './types.js';
 
 const LOCATION_SOURCES = new Map<string, LocationSource>([
@@ -52,38 +52,37 @@ export function toPaxafe(payload: TivePayload): { sensor: PaxafeSensor; location
   };
 }
 
-export function toSensorRow(sensor: PaxafeSensor): NewSensorRow {
+export function toDeviceAndReading(
+  sensor: PaxafeSensor,
+  location: PaxafeLocation,
+): { device: NewDevice; reading: Omit<NewReading, 'deviceId'> } {
   return {
-    deviceId: sensor.device_id,
-    deviceImei: sensor.device_imei,
-    timestamp: sensor.timestamp,
-    provider: sensor.provider,
-    type: sensor.type,
-    temperature: sensor.temperature,
-    humidity: sensor.humidity,
-    lightLevel: sensor.light_level,
-    accelerometerX: sensor.accelerometer?.x ?? null,
-    accelerometerY: sensor.accelerometer?.y ?? null,
-    accelerometerZ: sensor.accelerometer?.z ?? null,
-    accelerometerMagnitude: sensor.accelerometer?.magnitude ?? null,
-  };
-}
-
-export function toLocationRow(location: PaxafeLocation): Omit<NewLocationRow, 'sensorId'> {
-  return {
-    deviceId: location.device_id,
-    deviceImei: location.device_imei,
-    timestamp: location.timestamp,
-    provider: location.provider,
-    type: location.type,
-    latitude: location.latitude,
-    longitude: location.longitude,
-    locationAccuracy: location.location_accuracy,
-    locationAccuracyCategory: location.location_accuracy_category,
-    locationSource: location.location_source,
-    fullAddress: location.address.full_address,
-    batteryLevel: location.battery_level,
-    cellularDbm: location.cellular_dbm,
-    wifiAccessPoints: location.wifi_access_points,
+    device: {
+      imei: sensor.device_imei,
+      name: sensor.device_id,
+      provider: sensor.provider,
+      type: sensor.type,
+      firstSeenAt: sensor.timestamp,
+      lastSeenAt: sensor.timestamp,
+    },
+    reading: {
+      timestamp: sensor.timestamp,
+      temperature: sensor.temperature,
+      humidity: sensor.humidity,
+      lightLevel: sensor.light_level,
+      accelerometerX: sensor.accelerometer?.x ?? null,
+      accelerometerY: sensor.accelerometer?.y ?? null,
+      accelerometerZ: sensor.accelerometer?.z ?? null,
+      accelerometerMagnitude: sensor.accelerometer?.magnitude ?? null,
+      latitude: location.latitude,
+      longitude: location.longitude,
+      locationAccuracy: location.location_accuracy,
+      locationAccuracyCategory: location.location_accuracy_category,
+      locationSource: location.location_source,
+      fullAddress: location.address.full_address,
+      batteryLevel: location.battery_level,
+      cellularDbm: location.cellular_dbm,
+      wifiAccessPoints: location.wifi_access_points,
+    },
   };
 }

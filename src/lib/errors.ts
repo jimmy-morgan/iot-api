@@ -36,6 +36,30 @@ export function isValkeyUnavailable(err: unknown): boolean {
   return VALKEY_UNAVAILABLE_MESSAGES.some((message) => err.message.startsWith(message));
 }
 
+const POSTGRES_UNAVAILABLE_MESSAGES = [
+  'timeout exceeded when trying to connect',
+  'Connection terminated unexpectedly',
+  'Connection terminated due to connection timeout',
+  'Cannot use a pool after calling end on the pool',
+];
+
+// Admin or crash shutdown, cannot connect now, too many connections; class 08 is connection exceptions.
+const POSTGRES_UNAVAILABLE_SQLSTATES = new Set(['57P01', '57P02', '57P03', '53300']);
+
+function isPostgresUnavailableError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const { code } = err as { code?: unknown };
+  if (typeof code === 'string') {
+    if (SOCKET_ERROR_CODES.has(code) || code.startsWith('08') || POSTGRES_UNAVAILABLE_SQLSTATES.has(code)) return true;
+  }
+  return POSTGRES_UNAVAILABLE_MESSAGES.some((message) => err.message.startsWith(message));
+}
+
+/** True when PostgreSQL can't be reached; Drizzle wraps driver errors with the pg error as `cause`. */
+export function isPostgresUnavailable(err: unknown): boolean {
+  return isPostgresUnavailableError(err) || isPostgresUnavailableError((err as { cause?: unknown } | null)?.cause);
+}
+
 const VALIDATION_CODES = new Set(['FST_ERR_CTP_INVALID_JSON_BODY', 'FST_ERR_CTP_EMPTY_JSON_BODY']);
 const MEDIA_TYPE_CODES = new Set(['FST_ERR_CTP_INVALID_MEDIA_TYPE', 'FST_ERR_CTP_EMPTY_TYPE']);
 
