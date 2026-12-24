@@ -16,7 +16,9 @@
     "POSTGRES_USER": "{{DB_USER}}",
     "POSTGRES_PASSWORD": "{{DB_PASSWORD}}",
     "POSTGRES_DB": "{{DB_DATABASE}}",
-    "POSTGRES_TEST_DB": "{{DB_TEST_DATABASE}}"
+    "POSTGRES_TEST_DB": "{{DB_TEST_DATABASE}}",
+    "VALKEY_PASSWORD": "sandbox",
+    "QUEUE_UI_ENABLED": "false"
   },
   "services": [
     {
