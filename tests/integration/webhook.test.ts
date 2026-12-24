@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { jobIdFor } from '../../src/queue/enqueue.js';
 import { uniquePayload } from '../fixtures/duplicates.js';
@@ -82,6 +83,26 @@ describe('POST /api/webhook/tive', () => {
 
     it('accepts the largest WifiAccessPointUsedCount the integer column holds', async () => {
       const response = await post(withLocation({ WifiAccessPointUsedCount: 2147483647 }));
+      expect(response.statusCode).toBe(202);
+    });
+
+    it.each([
+      ['an incompressible 12,000-byte', randomBytes(6000).toString('hex')],
+      ['a 256-character ASCII', 'A'.repeat(256)],
+      ['a 256-character multibyte', '𝄞'.repeat(256)],
+    ])('refuses %s DeviceName with 400 before enqueueing', async (_name, name) => {
+      const payload = { ...uniquePayload(), DeviceName: name };
+      const response = await post(payload);
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({ error: 'validation_failed', message: expect.stringContaining('DeviceName') });
+      expect(await testApp.app.clients.queue.getJob(jobIdFor(payload))).toBeUndefined();
+    });
+
+    it.each([
+      ['ASCII', 'A'.repeat(255)],
+      ['four-byte', '𝄞'.repeat(255)],
+    ])('accepts a 255-character %s DeviceName', async (_name, name) => {
+      const response = await post({ ...uniquePayload(), DeviceName: name });
       expect(response.statusCode).toBe(202);
     });
 

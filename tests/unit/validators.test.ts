@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { toPaxafe } from '../../src/transform/tive-to-paxafe.js';
@@ -37,6 +38,9 @@ describe('Tive validator', () => {
     ['a null character in DeviceId', (p) => ({ ...p, DeviceId: '86325706335058\u0000' })],
     ['a null character in DeviceName', (p) => ({ ...p, DeviceName: 'A571\u0000992' })],
     ['a null character in FormattedAddress', (p) => ({ ...p, Location: { ...p.Location, FormattedAddress: 'Bronx\u0000, NY' } })],
+    ['a 256-character DeviceName', (p) => ({ ...p, DeviceName: 'A'.repeat(256) })],
+    ['a 256-character multibyte DeviceName', (p) => ({ ...p, DeviceName: '𝄞'.repeat(256) })],
+    ['an incompressible 12,000-byte DeviceName', (p) => ({ ...p, DeviceName: randomBytes(6000).toString('hex') })],
     ['string Accuracy.Meters', (p) => ({ ...p, Location: { ...p.Location, Accuracy: { Meters: '0.4' } } })],
     ['array body', (p) => [p]],
   ])('rejects %s', (_name, mutate) => {
@@ -71,6 +75,10 @@ describe('Tive validator', () => {
     const payload = valid();
     const text = { DeviceName: 'Kühl\u0001-Box ✓', Location: { ...payload.Location, FormattedAddress: 'Zürich\t8001' } };
     expect(validateTive({ ...payload, ...text })).toBe(true);
+  });
+
+  it.each(['A'.repeat(255), '𝄞'.repeat(255), 'ü'.repeat(255)])('accepts a 255-character DeviceName (%#)', (name) => {
+    expect(validateTive({ ...valid(), DeviceName: name })).toBe(true);
   });
 
   it('accepts a null FormattedAddress', () => {
@@ -120,6 +128,11 @@ describe('PAXAFE location validator', () => {
     expect(validateLocation(mutate(location()))).toBe(false);
   });
 
+  it('keeps device_id within the indexable length', () => {
+    expect(validateLocation({ ...location(), device_id: '𝄞'.repeat(255) })).toBe(true);
+    expect(validateLocation({ ...location(), device_id: '𝄞'.repeat(256) })).toBe(false);
+  });
+
   it('leaves the committed PX location schema unchanged', () => {
     const committed = JSON.parse(schemaBytes('px-location-schema.json').toString());
     expect(committed.properties.location_accuracy.type).toEqual(['integer', 'null']);
@@ -136,5 +149,10 @@ describe('PAXAFE sensor validator', () => {
 
   it.each(['device_id', 'device_imei'])('rejects a null character in %s', (field) => {
     expect(validateSensor({ ...sensor(), [field]: 'A571\u0000992' })).toBe(false);
+  });
+
+  it('keeps device_id within the indexable length', () => {
+    expect(validateSensor({ ...sensor(), device_id: '𝄞'.repeat(255) })).toBe(true);
+    expect(validateSensor({ ...sensor(), device_id: '𝄞'.repeat(256) })).toBe(false);
   });
 });

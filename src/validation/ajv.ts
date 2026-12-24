@@ -15,6 +15,10 @@ export const WIFI_ACCESS_POINT_COUNT = { minimum: 0, maximum: 2_147_483_647 } as
 // PostgreSQL text columns reject U+0000, so a string holding one could never be stored.
 export const STORABLE_TEXT = { pattern: '^[^\\u0000]*$' } as const;
 
+// device_id is a B-tree key, and an entry over about 2.7 kB can't be indexed. maxLength counts code points,
+// so 255 of them stay within 1020 bytes of UTF-8 whatever the script.
+export const INDEXED_TEXT = { maxLength: 255 } as const;
+
 export function loadSchema(file: string): JsonSchema {
   const path = fileURLToPath(new URL(`../../schemas/${file}`, import.meta.url));
   return JSON.parse(readFileSync(path, 'utf8')) as JsonSchema;

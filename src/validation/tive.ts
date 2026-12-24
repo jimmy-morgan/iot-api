@@ -1,4 +1,4 @@
-import { createAjv, loadSchema, STORABLE_TEXT, WIFI_ACCESS_POINT_COUNT } from './ajv.js';
+import { createAjv, INDEXED_TEXT, loadSchema, STORABLE_TEXT, WIFI_ACCESS_POINT_COUNT } from './ajv.js';
 import { widenToNumber } from './widen.js';
 
 const vendorSchema = loadSchema('tive-incoming-schema.json');
@@ -14,7 +14,7 @@ const overlay = {
   required: ['DeviceId', 'DeviceName', 'EntryTimeEpoch', 'Location'],
   properties: {
     DeviceId: { type: 'string', minLength: 1, ...STORABLE_TEXT },
-    DeviceName: { type: 'string', minLength: 1, ...STORABLE_TEXT },
+    DeviceName: { type: 'string', minLength: 1, ...STORABLE_TEXT, ...INDEXED_TEXT },
     EntryTimeEpoch: { type: 'integer', minimum: 1_000_000_000_000, maximum: Number.MAX_SAFE_INTEGER },
     Location: {
       type: 'object',

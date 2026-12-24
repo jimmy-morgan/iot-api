@@ -81,7 +81,7 @@ Each integration test file uses its own queue name and rate-limit namespace and 
 | Status | Body | When |
 |---|---|---|
 | 202 | `{ "status": "accepted", "job_id": "tive-<64 hex>" }` | Queued, already queued, a failed job requeued, or an already completed job (no-op) |
-| 400 | `{ "error": "validation_failed", "message": "..." }` | Schema violation, array body, malformed or empty JSON, missing or empty `DeviceId`/`DeviceName`, `EntryTimeEpoch` below 1e12 (seconds instead of milliseconds), missing or out-of-range coordinates, fractional, negative or above-2147483647 `WifiAccessPointUsedCount` (the `integer` column's range) |
+| 400 | `{ "error": "validation_failed", "message": "..." }` | Schema violation, array body, malformed or empty JSON, missing or empty `DeviceId`/`DeviceName`, a `DeviceName` over 255 characters, `EntryTimeEpoch` below 1e12 (seconds instead of milliseconds), missing or out-of-range coordinates, fractional, negative or above-2147483647 `WifiAccessPointUsedCount` (the `integer` column's range) |
 | 401 | `{ "error": "unauthorized" }` | Key missing, wrong or repeated |
 | 413 | `{ "error": "payload_too_large" }` | Body over 1 MB |
 | 415 | `{ "error": "unsupported_media_type" }` | Media type other than `application/json` (parameters such as `charset` and letter case are ignored), or no `Content-Type` |
@@ -104,7 +104,7 @@ With `QUEUE_UI_ENABLED=true` (the default in `.env.example` and compose) the que
 - `id` is a `bigserial` for internal joins; `uuid` (`DEFAULT uuidv7()`, time-ordered) is the identifier to share externally.
 - `timestamp` is the device's `EntryTimeEpoch` in epoch milliseconds (`bigint`), stored as received. Epoch time is UTC by definition.
 - Readings are `double precision`, text fields are `text`, `wifi_access_points` is `integer`; missing readings are `NULL` and zeros stay zeros.
-- `(device_imei, timestamp)` is unique on both tables (idempotency); `(device_id, timestamp)` is indexed for per-device time series.
+- `(device_imei, timestamp)` is unique on both tables (idempotency); `(device_id, timestamp)` is indexed for per-device time series. Because `device_id` is an index key, `DeviceName` is limited to 255 characters (at most 1020 bytes of UTF-8, well inside PostgreSQL's B-tree entry limit of about 2.7 kB); a longer name is refused with 400, never truncated. `DeviceId` is already bounded by the vendor schema's 15-digit pattern.
 
 ## Design decisions
 

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { UnrecoverableError } from 'bullmq';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -162,6 +163,32 @@ describe('worker processor with PostgreSQL', () => {
       { ...base, DeviceName: 'A571\u0000992' },
       { ...base, Location: { ...base.Location, FormattedAddress: 'Bronx\u0000, NY' } },
     ]) {
+      await expect(processPayload(payload)).rejects.toThrow(new UnrecoverableError('paxafe_validation_failed'));
+      await expectNoRows(payload);
+    }
+  });
+
+  it.each([
+    ['ASCII', 'A'.repeat(255)],
+    ['four-byte', '𝄞'.repeat(255)],
+  ])('stores the longest accepted %s device name unchanged', async (_name, name) => {
+    const payload = { ...uniquePayload(), DeviceName: name };
+    await processPayload(payload);
+    const { sensors, locations } = await rowsFor(payload);
+    expect(sensors[0]).toMatchObject({ deviceId: name });
+    expect(locations[0]).toMatchObject({ deviceId: name });
+  });
+
+  it('fails unrecoverably on a device name too long to index, before touching the database', async () => {
+    const base = uniquePayload();
+    const name = randomBytes(6000).toString('hex');
+    await expect(
+      db.execute(
+        sql`INSERT INTO paxafe_sensors (device_id, device_imei, timestamp, provider, type) VALUES (${name}, ${base.DeviceId}, 1, 'Tive', 'Active')`,
+      ),
+    ).rejects.toThrow();
+    for (const deviceName of [name, '𝄞'.repeat(256)]) {
+      const payload = { ...base, DeviceName: deviceName };
       await expect(processPayload(payload)).rejects.toThrow(new UnrecoverableError('paxafe_validation_failed'));
       await expectNoRows(payload);
     }
