@@ -236,7 +236,7 @@ describe('TC-19: worker dependency watchdog', () => {
     const pool = {
       connect: vi.fn(async () => {
         if (!postgresUp) throw new Error('ECONNREFUSED');
-        return { query: async () => ({ rows: [] }), release: () => {} };
+        return { query: async () => ({ rows: [] }), release: () => {}, on: () => {}, off: () => {} };
       }),
     };
     const checkDependencies = createDependencyCheck({ pool, connection } as never);

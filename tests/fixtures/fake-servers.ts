@@ -42,8 +42,14 @@ function pgMessage(type: string, body: Buffer = Buffer.alloc(0)): Buffer {
 
 const pgReady = () => pgMessage('Z', Buffer.from('I'));
 
-/** Accepts any startup without a password; answers simple queries unless `stallQueries`. */
-export function fakePostgres({ stallQueries }: { stallQueries: boolean }): Promise<FakeServer> {
+/** Accepts any startup without a password; answers simple queries unless `stallQueries`, or hangs up on them if `dropQueries`. */
+export function fakePostgres({
+  stallQueries,
+  dropQueries = false,
+}: {
+  stallQueries: boolean;
+  dropQueries?: boolean;
+}): Promise<FakeServer> {
   return listen((socket) => {
     let started = false;
     socket.on('data', (chunk: Buffer) => {
@@ -55,6 +61,7 @@ export function fakePostgres({ stallQueries }: { stallQueries: boolean }): Promi
       for (let offset = 0; offset < chunk.length; offset += 1 + chunk.readInt32BE(offset + 1)) {
         const type = String.fromCharCode(chunk[offset]!);
         if (type === 'X') socket.end();
+        if (type === 'Q' && dropQueries) socket.destroy();
         if (type === 'Q' && !stallQueries) {
           socket.write(Buffer.concat([pgMessage('C', Buffer.from('SELECT 1\0')), pgReady()]));
         }

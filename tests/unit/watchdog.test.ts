@@ -21,7 +21,7 @@ const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 const never = () => new Promise<never>(() => {});
 
 function fakePool(query: () => Promise<unknown>) {
-  const client = { query: vi.fn(query), release: vi.fn() };
+  const client = { query: vi.fn(query), release: vi.fn(), on: vi.fn(), off: vi.fn() };
   return { client, pool: { connect: vi.fn(async () => client) } };
 }
 
@@ -51,7 +51,7 @@ describe('createDependencyCheck', () => {
   });
 
   it('destroys a probe client that connects only after the timeout', async () => {
-    const client = { query: vi.fn(), release: vi.fn() };
+    const client = { query: vi.fn(), release: vi.fn(), on: vi.fn(), off: vi.fn() };
     let connected!: (c: typeof client) => void;
     const pool = { connect: () => new Promise((resolve) => (connected = resolve)) };
     expect(await check(pool, { status: 'ready', ping: async () => 'PONG' })(10)).toBe(false);
@@ -94,6 +94,25 @@ describe('createDependencyCheck', () => {
       await expect(pool.end()).resolves.toBeUndefined();
       await vi.waitFor(() => expect(server.closed()).toBe(1));
     } finally {
+      await server.close();
+    }
+  });
+
+  it('is unhealthy without an uncaught exception when a real probe connection drops mid-query', async () => {
+    const server = await fakePostgres({ stallQueries: false, dropQueries: true });
+    const pool = new pg.Pool({ host: '127.0.0.1', port: server.port, user: 'u', database: 'd' });
+    const poolErrors = vi.fn();
+    pool.on('error', poolErrors);
+    const uncaught = vi.fn();
+    process.on('uncaughtException', uncaught);
+    try {
+      expect(await check(pool, { status: 'ready', ping: async () => 'PONG' })(1000)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).not.toHaveBeenCalled();
+      expect(pool.totalCount).toBe(0);
+      await expect(pool.end()).resolves.toBeUndefined();
+    } finally {
+      process.off('uncaughtException', uncaught);
       await server.close();
     }
   });

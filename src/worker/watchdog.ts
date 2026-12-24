@@ -34,6 +34,8 @@ export function createDependencyCheck({ pool, connection }: DependencyClients): 
 }
 
 // A timed-out client is destroyed rather than returned, so a stalled query can't hold the pool (or pool.end()) open.
+// pg-pool detaches its own error listener while a client is lent out and reattaches it on release, so the probe
+// listens for a dropped connection itself until then; otherwise pg's client 'error' event crashes the worker.
 async function selectOne(pool: DependencyClients['pool'], timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   const connecting = pool.connect();
@@ -47,12 +49,17 @@ async function selectOne(pool: DependencyClients['pool'], timeoutMs: number): Pr
     );
     throw err;
   }
+  let onError!: (err: Error) => void;
+  const dropped = new Promise<never>((_, reject) => (onError = reject));
+  client.on('error', onError);
   try {
-    await withTimeout(client.query('SELECT 1'), Math.max(deadline - Date.now(), 0));
+    await withTimeout(Promise.race([client.query('SELECT 1'), dropped]), Math.max(deadline - Date.now(), 0));
     client.release();
   } catch (err) {
     client.release(true);
     throw err;
+  } finally {
+    client.off('error', onError);
   }
 }
 
