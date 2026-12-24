@@ -1,0 +1,74 @@
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { buildApp, type AppDeps } from '../../src/app.js';
+import { loadApiConfig } from '../../src/config/env.js';
+import { waitUntilReady } from '../../src/lib/valkey.js';
+
+export const API_KEY = 'integration-test-key';
+export const QUEUE_UI_USER = 'admin';
+export const QUEUE_UI_PASSWORD = 'integration-test-password';
+
+export function testApiConfig(overrides: Record<string, string> = {}) {
+  return loadApiConfig({
+    ...process.env,
+    HOST: '127.0.0.1',
+    PORT: '3000',
+    LOG_LEVEL: 'silent',
+    TIVE_API_KEY: API_KEY,
+    VALKEY_CONNECT_TIMEOUT_MS: '2000',
+    VALKEY_COMMAND_TIMEOUT_MS: '1000',
+    RATE_LIMIT_MAX: '1000',
+    RATE_LIMIT_WINDOW_MS: '60000',
+    JOB_ATTEMPTS: '6',
+    JOB_BACKOFF_MS: '1000',
+    QUEUE_UI_ENABLED: 'false',
+    QUEUE_UI_USER,
+    QUEUE_UI_PASSWORD,
+    ...overrides,
+  });
+}
+
+export interface TestApp {
+  app: FastifyInstance;
+  queueName: string;
+  nameSpace: string;
+  /** Removes the queue and rate-limit keys this app created, then closes it. */
+  cleanup(): Promise<void>;
+}
+
+/** Builds the app on a unique queue and rate-limit namespace, so it never touches the compose stack's data. */
+export async function buildTestApp(
+  overrides: Record<string, string> = {},
+  deps: AppDeps = {},
+  { waitForValkey = true } = {},
+): Promise<TestApp> {
+  const config = testApiConfig(overrides);
+  const id = randomUUID();
+  const queueName = `tive-test-${id}`;
+  const nameSpace = `iot-api-rl-test-${id}:`;
+  const app = await buildApp(config, { queueName, rateLimitNameSpace: nameSpace, ...deps });
+  await app.ready();
+  if (waitForValkey) {
+    const { rateLimitClient, queueConnection, readinessClient } = app.clients;
+    await Promise.all([rateLimitClient, queueConnection, readinessClient].map((client) => waitUntilReady(client, 5000)));
+  }
+
+  return {
+    app,
+    queueName,
+    nameSpace,
+    async cleanup() {
+      if (waitForValkey) {
+        const { rateLimitClient, queue } = app.clients;
+        if (typeof queue.obliterate === 'function') await queue.obliterate({ force: true });
+        const keys = await rateLimitClient.keys(`${nameSpace}*`);
+        if (keys.length > 0) await rateLimitClient.del(...keys);
+      }
+      await app.close();
+    },
+  };
+}
+
+export function jsonHeaders(extra: Record<string, string> = {}) {
+  return { 'content-type': 'application/json', 'x-api-key': API_KEY, ...extra };
+}

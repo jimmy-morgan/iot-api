@@ -1,0 +1,54 @@
+{
+  "name": "iot-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "build": "esbuild \"src/**/*.ts\" --outdir=dist --outbase=src --platform=node --format=esm --target=node26 --sourcemap",
+    "dev": "node --watch --env-file-if-exists=.env dist/server.js",
+    "start": "node --env-file-if-exists=.env dist/server.js",
+    "worker": "node --env-file-if-exists=.env dist/worker.js",
+    "migrate": "node --env-file-if-exists=.env dist/db/migrate.js",
+    "db:generate": "drizzle-kit generate",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@bull-board/api": "9.15.1",
+    "@bull-board/fastify": "9.15.1",
+    "@fastify/basic-auth": "6.3.1",
+    "@fastify/helmet": "13.2.1",
+    "@fastify/rate-limit": "11.3.1",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "bullmq": "6.9.1",
+    "drizzle-orm": "0.45.4",
+    "fastify": "5.12.10",
+    "ioredis": "6.2.0",
+    "pg": "8.23.1",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.12",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vitest": "5.1.2"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "$esbuild"
+    }
+  }
+}

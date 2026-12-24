@@ -21,7 +21,7 @@
   "services": [
     {
       "name": "api",
-      "run": "npm run build && node dist/server.js",
+      "run": "npm start",
       "port": 3000,
       "health": "/health"
     }
