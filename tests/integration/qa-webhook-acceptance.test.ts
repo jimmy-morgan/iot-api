@@ -292,7 +292,8 @@ describe('TC-10: queue dashboard', () => {
 
     const anonymous = await get();
     expect(anonymous.statusCode).toBe(401);
-    expect(anonymous.headers['www-authenticate']).toBe('Basic realm="iot-api-queues"');
+    // @fastify/basic-auth appends `, charset="UTF-8"` (utf8 is on by default); the realm is what must survive.
+    expect(anonymous.headers['www-authenticate']).toMatch(/^Basic realm="iot-api-queues"(, charset="UTF-8")?$/);
 
     expect((await get({ authorization: basic(QUEUE_UI_USER, 'wrong') })).statusCode).toBe(401);
     expect((await get({ authorization: basic('someone', QUEUE_UI_PASSWORD) })).statusCode).toBe(401);
