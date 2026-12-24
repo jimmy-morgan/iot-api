@@ -74,9 +74,14 @@ Times stay as today: `timestamp`, `first_seen_at` and `last_seen_at` are epoch m
 - **`src/routes/inspect.ts`** (new): `inspectRoutes`, with four `GET` routes whose `onRequest` is `[createMarkApiKey(apiKey), webhookRateLimitHook(fastify), requireApiKey]`, like the webhook's minus the content-type check. Each route has `params` or `querystring` and `response` schemas, using Fastify's default validator, so bad input reaches `errorHandler` as 400 `validation_failed`, and only the listed fields are serialized. Contract under API contract.
   - Fastify's default Ajv has no `ajv-formats`, so `format: 'uuid'` would be ignored and a bad value would reach PostgreSQL as a 500. Every path parameter uses an explicit `pattern`: `job_id` `^tive-[0-9a-f]{64}$`, `imei` `^[0-9]{15}$`, and `uuid` `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`. `limit` is `type: 'integer'`, `minimum: 1`, `maximum: 100`, `default: 20`.
   - Response schemas are compiled by fast-json-stringify, which turns a free-form object into `{}` and a `null` scalar into `0` or `''` unless the schema says otherwise. So `payloads.tive_payload` (`type: ['object', 'null']`), `payloads.paxafe_sensor` and `payloads.paxafe_location` set `additionalProperties: true`. `location` is `['object', 'null']` with `additionalProperties: true`. Every nullable column is declared nullable: `['number', 'null']` for the double precision columns, `['integer', 'null']` for `wifi_access_points`, and `['string', 'null']` for the text columns and for the job's `outcome`, `device_uuid`, `reading_uuid` and `failure_reason`.
-- **`src/queue/job-status.ts`** (new): `getJobStatus(queue, jobId, timeoutMs)`, which calls `queue.getJob` and `job.getState()` inside `withTimeout`. A timeout or `isValkeyUnavailable` becomes `ServiceUnavailableError`, as in `enqueue.ts`. `mapJobStatus(job, state)` is a pure function, unit-tested:
+- **`src/queue/job-status.ts`** (new): `getJobStatus(queue, jobId, timeoutMs)`, which runs inside `withTimeout`. A timeout or `isValkeyUnavailable` becomes `ServiceUnavailableError`, as in `enqueue.ts`. It reads the state first, so the job hash is never older than the state (BullMQ's `moveToFinished` writes both atomically):
+  1. `queue.getJobState(jobId)`. `'unknown'` returns `null`, like a job that isn't found, and the route answers 404 `not_found`.
+  2. For a non-terminal state it returns the mapped `waiting` or `active` status with `outcome: null`, without fetching the job hash.
+  3. Only for `completed` or `failed` it calls `queue.getJob(jobId)`, and returns `null` when that is `undefined` (evicted in between).
+
+  `mapJobStatus(job, state)` is a pure function, unit-tested:
   - `delayed`, `prioritized` and `waiting-children` all report as `waiting`.
-  - `getState()` returns `'unknown'` when the job is evicted or removed between `getJob` and `getState`. `getJobStatus` then returns `null`, like a job that isn't found, and the route answers 404 `not_found`.
+  - A `returnvalue` that is `null` or not an object, or a missing `failedReason`, never throws: a completed job maps to `outcome: null`, and a failed one to `persist_failed`.
   - A completed job's `returnvalue` becomes `stored` with the UUIDs, or `duplicate`. A return value from before the deploy (`sensor_uuid`, `location_uuid`) maps `sensor_uuid` to `reading_uuid`, since the migration kept that UUID, and `device_uuid` to `null`.
   - A failed job's `failedReason` is passed through only if it matches `^(paxafe_transform_failed|paxafe_validation_failed|persist_conflict:[a-z_]+)$`. Anything else becomes `persist_failed`, because a retried database error's message embeds bound parameters.
 - **`src/db/readings.ts`** (new): `findReadings(db, { limit })`, `findReadingByUuid(db, uuid)`, `findDeviceByImei(db, imei)` and `findDeviceReadings(db, deviceId, limit)`. Each is one Drizzle select of `readings` `JOIN devices` `LEFT JOIN reading_payloads`, with `location` selected as ``sql`ST_AsGeoJSON(${readings.location})::jsonb` ``, mapped to the response shape. Drizzle binds every value as a parameter (ASVS V5.3.4). A classifier inspects both a `DrizzleQueryError`'s `cause` and an unwrapped error, and maps these to `ServiceUnavailableError`: a socket code from `lib/errors.ts`; a PostgreSQL SQLSTATE starting with `08` or equal to `57P01`, `57P02`, `57P03` or `53300`; and the pg or pg-pool messages `timeout exceeded when trying to connect`, `Connection terminated unexpectedly`, `Connection terminated due to connection timeout` and `Cannot use a pool after calling end on the pool`. Other errors are rethrown unchanged.
@@ -104,6 +109,7 @@ Times stay as today: `timestamp`, `first_seen_at` and `last_seen_at` are epoch m
     - `Fahrenheit` is computed only when Celsius is a number, otherwise `null`.
     - `Humidity` and `Battery` keep today's null-when-blank shape, and a string value goes into `Percentage`.
     - `overrides` (`Light`, `Accelerometer`, `Location.Accuracy`) are merged over the fixed example values.
+  - `getPreset(name: unknown)` returns the preset only when `typeof name === 'string' && Object.hasOwn(PRESETS, name)`, and `undefined` otherwise. A name such as `constructor` or `toString`, or a repeated parameter (an array), is an unknown preset. Both routes use it, never `PRESETS[name]`.
   - `PRESETS` lists the five presets:
 
     | name | label | form values | payload overrides | expects |
@@ -123,12 +129,12 @@ Times stay as today: `timestamp`, `first_seen_at` and `last_seen_at` are epoch m
   - Before a job ID or reading UUID goes into a URL it must match `^tive-[0-9a-f]{64}$` or the UUID pattern, so the API's answer can't steer the path.
   - `waitForJob(jobId, deps)` polls every 300 ms until `completed` or `failed`, or until 3 s have passed, through an injectable `sleep` and `now`.
 - **`src/app.ts`**: `AppDeps` adds an `inspect` client and `sleep`.
-  - `GET /`: renders the form from `PRESETS[query.preset]`, falling back to `FORM_DEFAULTS` for an unknown or missing preset, plus `listReadings(10)`.
+  - `GET /`: renders the form from `getPreset(query.preset)`, falling back to `FORM_DEFAULTS` for an unknown or missing preset, plus `listReadings(10)`.
   - `POST /send`:
-    1. Builds the payload, applying the preset's overrides from the hidden `preset` field, and sets `body = JSON.stringify(payload)`, compact, so there are no newlines a form round trip could rewrite.
+    1. Builds the payload, applying the overrides of `getPreset(body.preset)` (none when unknown), and sets `body = JSON.stringify(payload)`, compact, so there are no newlines a form round trip could rewrite.
     2. Calls `sendPayload(body)`.
-    3. On `accepted`: when the returned `job_id` is in `seenJobs` it shows the repeat message. Otherwise it runs `waitForJob`, and for `stored` it also calls `getReading` for the PAXAFE JSON.
-    4. Appends the `job_id` to `seenJobs`, keeping the last 20 well-formed IDs and dropping any others.
+    3. On `accepted`: it always runs `waitForJob`, whether or not the `job_id` is in `seenJobs`. When the job completes and the `job_id` was in `seenJobs`, it shows the repeat message and nothing else. A seen job that is `waiting`, `active` or `failed` shows the job's own state (a redelivered failed job is retried, so it can still store). Otherwise, for `stored` it also calls `getReading` for the PAXAFE JSON.
+    4. Appends the `job_id` to `seenJobs` only when its job completed (`stored` or `duplicate`), keeping the last 20 well-formed IDs and dropping any others. A job that is queued, failed or unknown is never added, so "seen" always means a first write already happened.
     5. Renders with `lastBody = body` and the latest readings.
   - `POST /resend`: sends the hidden `lastBody` string as-is, then handles the result like `/send`. A missing or blank `lastBody` renders 400 with "Nothing to resend" and sends nothing. The pretty-printed "Payload sent" wraps `JSON.parse` in a `try`/`catch` and shows the raw string unchanged when it isn't valid JSON, so a tampered `lastBody` still gets the API's 400 and never a sender 500.
   - The 16 KB body limit stays. The compact payload, URL-encoded, plus 20 job IDs is under 6 KB.
@@ -223,7 +229,7 @@ All screens are the sender's page: one column, at most 640 px wide. The **form e
 </div>
 ```
 
-**Duplicate**: the first line appears when the `job_id` was already seen on this page, after a Resend or a send with the same timestamp and IMEI. The second appears when the worker reports `duplicate`, after the job was no longer kept.
+**Duplicate**: the first line appears when the `job_id` was already seen on this page (its job had completed) and the job is completed again, after a Resend or a send with the same timestamp and IMEI. The second appears when the worker reports `duplicate`, after the job was no longer kept.
 
 ```html wireframe
 <div class="max-w-xl p-6 bg-white text-gray-800 font-sans border border-gray-300 space-y-3">
@@ -333,7 +339,7 @@ Colors: the panels keep the existing `PANEL_COLORS` (accepted green, rejected re
 **api unit**:
 - `processor.test.ts`: classification for `uq_readings_device_ts`, `uq_devices_uuid`, `uq_readings_uuid`, the old names (now `retry`) and wrapped `cause`.
 - `tive-to-paxafe.test.ts`: `toDeviceAndReading` mapping.
-- `job-status.test.ts`: the `mapJobStatus` state, outcome and reason whitelist, and `'unknown'` giving `null`.
+- `job-status.test.ts`: the `mapJobStatus` state, outcome and reason whitelist, and `'unknown'` giving `null`. `getJobStatus` with a stubbed queue: a non-terminal state never calls `getJob`; `completed` with `getJob` returning `undefined` gives `null`; a `null` `returnvalue` and a missing `failedReason` don't throw.
 - `env.test.ts`: `loadApiConfig` fails without each `POSTGRES_*` and `DATABASE_POOL_MAX`.
 
 **sender** (vitest, injected `sendPayload`, `inspect`, `sleep` and `now`):
@@ -347,7 +353,8 @@ Colors: the panels keep the existing `PANEL_COLORS` (accepted green, rejected re
   - every submit is sent (no 400 page);
   - `GET /?preset=<name>` fills each preset's values and shows its expectation, and an unknown preset shows the defaults;
   - a stored job shows `stored` and both JSON blocks;
-  - a `job_id` already in `seenJobs` shows "Duplicate: same job as the previous send, nothing new stored" without polling;
+  - a `job_id` already in `seenJobs` is still polled, and shows "Duplicate: same job as the previous send, nothing new stored" only when its job is completed. A seen job reporting `waiting` or `failed` shows that state instead. A `job_id` is added to `seenJobs` only after a `stored` or `duplicate` outcome, not after `failed` or "still queued";
+  - `GET /?preset=constructor`, `?preset=toString` and `?preset=a&preset=b` show the default form, and a `POST /send` with `preset=toString` sends with no overrides (neither is a 500);
   - `/resend` passes `lastBody` byte for byte to `sendPayload`, a blank `lastBody` is 400 and sends nothing, and a non-JSON `lastBody` is still sent and rendered raw, not a 500;
   - polling stops at about 3 s with "Still queued";
   - an inspection 401, 429 or timeout still shows the webhook result plus "Result unavailable";
@@ -367,7 +374,7 @@ Colors: the panels keep the existing `PANEL_COLORS` (accepted green, rejected re
 - A7: `/ready` stays Valkey-only. This settles the plan's open question with its default, and the README's reason still holds: the API keeps buffering during a database outage. The inspection routes answer 503 when PostgreSQL is unreachable.
 - A8: The API's pool uses the existing `DATABASE_POOL_MAX`, now required by `loadApiConfig`. No new variable is introduced.
 - A9: The Sifur sandbox doesn't run `migrate` (`.sifur.json` runs `npm start` only, and the plan keeps it unchanged). There, the readings routes answer 500 until the database is migrated, and the sender shows "Readings unavailable".
-- A10: "Seen in this page" means a hidden `seenJobs` field that the page carries from submit to submit, holding the last 20 job IDs. Reloading `/` clears it.
+- A10: "Seen in this page" means a hidden `seenJobs` field that the page carries from submit to submit, holding the last 20 job IDs whose job completed. Reloading `/` clears it.
 - A11: The resend body is carried as compact JSON, exactly the bytes first posted. Compact JSON has no raw newlines, so the browser's form newline normalization can't alter it. "Payload sent" still shows it pretty-printed.
 - A12: A preset's payload overrides are carried in a hidden `preset` field, so they still apply when the reviewer edits visible fields before Send. **Reset to defaults** clears it.
 - A13: Each `waitForJob` request uses `REQUEST_TIMEOUT_MS`, and polling stops at the first request that starts after 3 s. A failed inspection call ends polling at once.
