@@ -132,6 +132,7 @@ export function loadApiConfig(env: Env = process.env) {
       QUEUE_UI_ENABLED: flag,
       QUEUE_UI_USER: queueUiCredential,
       QUEUE_UI_PASSWORD: queueUiCredential,
+      QUEUE_UI_READ_ONLY: flag,
       WORKER_IN_PROCESS: flag,
       WORKER_CONCURRENCY: workerConcurrency,
       MIGRATE_ON_START: flag,

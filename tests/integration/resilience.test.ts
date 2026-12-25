@@ -236,6 +236,32 @@ describe('/admin/queues', () => {
   });
 });
 
+describe('/admin/queues read-only', () => {
+  let testApp: TestApp;
+  beforeAll(async () => {
+    testApp = await buildTestApp({ QUEUE_UI_ENABLED: 'true', QUEUE_UI_READ_ONLY: 'true' });
+  });
+  afterAll(async () => {
+    await testApp.cleanup();
+  });
+
+  it('serves queue data but refuses job actions', async () => {
+    const authorization = `Basic ${Buffer.from(`${QUEUE_UI_USER}:${QUEUE_UI_PASSWORD}`).toString('base64')}`;
+    const data = await testApp.app.inject({ method: 'GET', url: '/admin/queues/api/queues', headers: { authorization } });
+    expect(data.statusCode).toBe(200);
+    const queue = data.json().queues.find((q: { name: string }) => q.name === testApp.queueName);
+    expect(queue.readOnlyMode).toBe(true);
+
+    const pause = await testApp.app.inject({
+      method: 'PUT',
+      url: `/admin/queues/api/queues/${testApp.queueName}/pause`,
+      headers: { authorization },
+    });
+    expect(pause.statusCode).toBe(405);
+    expect(await testApp.app.clients.queue.isPaused()).toBe(false);
+  });
+});
+
 describe('/admin/queues attempt limit', () => {
   const basic = (password: string) => ({
     authorization: `Basic ${Buffer.from(`${QUEUE_UI_USER}:${password}`).toString('base64')}`,

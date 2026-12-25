@@ -51,6 +51,7 @@ describe('loadApiConfig', () => {
       RATE_LIMIT_MAX: 100,
       JOB_ATTEMPTS: 6,
       QUEUE_UI_ENABLED: false,
+      QUEUE_UI_READ_ONLY: false,
       POSTGRES_PORT: 5432,
       DATABASE_POOL_MAX: 10,
     });
@@ -72,6 +73,11 @@ describe('loadApiConfig', () => {
   ])('parses QUEUE_UI_ENABLED %j as %j', (value, expected) => {
     const env = { ...api, QUEUE_UI_ENABLED: value, QUEUE_UI_USER: 'admin', QUEUE_UI_PASSWORD: 'ui-secret' };
     expect(loadApiConfig(env).QUEUE_UI_ENABLED).toBe(expected);
+  });
+
+  it('parses QUEUE_UI_READ_ONLY and rejects an unknown value', () => {
+    expect(loadApiConfig({ ...api, QUEUE_UI_READ_ONLY: 'true' }).QUEUE_UI_READ_ONLY).toBe(true);
+    expect(configErrorOf(() => loadApiConfig({ ...api, QUEUE_UI_READ_ONLY: 'yes' })).variables).toEqual(['QUEUE_UI_READ_ONLY']);
   });
 
   it('rejects an unknown QUEUE_UI_ENABLED value', () => {

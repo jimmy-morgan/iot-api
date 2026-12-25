@@ -104,6 +104,7 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
       prefix: QUEUE_UI_PATH,
       user: config.QUEUE_UI_USER,
       password: config.QUEUE_UI_PASSWORD,
+      readOnly: config.QUEUE_UI_READ_ONLY,
       queue,
     });
   }

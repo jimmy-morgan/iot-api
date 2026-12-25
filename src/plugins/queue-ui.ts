@@ -14,6 +14,8 @@ export interface QueueUiOptions {
   user: string;
   password: string;
   queue: TiveQueue;
+  /** Shows jobs without retry, delete, clean or pause; Bull Board refuses those actions server-side with 405. */
+  readOnly?: boolean;
 }
 
 // Bull Board loads its own scripts and styles plus Google Fonts; inline styles come from its loader markup.
@@ -57,6 +59,9 @@ export async function queueUi(fastify: FastifyInstance, options: QueueUiOptions)
   });
 
   const serverAdapter = new FastifyAdapter().setBasePath(QUEUE_UI_PATH);
-  createBullBoard({ queues: [new BullMQAdapter(options.queue)], serverAdapter });
+  createBullBoard({
+    queues: [new BullMQAdapter(options.queue, { readOnlyMode: options.readOnly === true })],
+    serverAdapter,
+  });
   await fastify.register(serverAdapter.registerPlugin());
 }
