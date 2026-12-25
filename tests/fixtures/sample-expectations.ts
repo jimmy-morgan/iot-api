@@ -34,6 +34,15 @@ export const sampleExpectations: Record<string, SampleExpectation> = {
   'Entity and Device Name': 'rejected_400',
 };
 
+interface Address {
+  street: string | null;
+  locality: string | null;
+  state: string | null;
+  postal_code: string | null;
+  country: string | null;
+  full_address: string;
+}
+
 interface Reading {
   deviceId: string;
   imei: string;
@@ -45,12 +54,22 @@ interface Reading {
   latitude: number;
   longitude: number;
   accuracy: number | null;
+  category: 'High' | 'Medium' | 'Low' | null;
   source: string | null;
-  address: string | null;
+  address: Address | null;
   battery: number | null;
   dbm: number | null;
   wifi: number | null;
 }
+
+const address = (
+  full_address: string,
+  street: string | null,
+  locality: string,
+  state: string | null,
+  postal_code: string | null,
+  country: string,
+): Address => ({ street, locality, state, country, postal_code, full_address });
 
 function dtos(r: Reading) {
   const common = { device_id: r.deviceId, device_imei: r.imei, timestamp: r.timestamp, provider: 'Tive', type: 'Active' };
@@ -61,37 +80,43 @@ function dtos(r: Reading) {
       humidity: r.humidity,
       light_level: r.light,
       accelerometer: r.accelerometer,
+      tilt: null,
+      box_open: null,
     },
     location: {
       ...common,
       latitude: r.latitude,
       longitude: r.longitude,
+      altitude: null,
       location_accuracy: r.accuracy,
-      location_accuracy_category: null,
+      location_accuracy_category: r.category,
       location_source: r.source,
-      address: { full_address: r.address },
+      address: r.address,
       battery_level: r.battery,
       cellular_dbm: r.dbm,
+      cellular_network_type: null,
+      cellular_operator: null,
       wifi_access_points: r.wifi,
     },
   };
 }
 
-/** The PAXAFE DTOs each accepted sample must map to, written out from the sample file. */
+/** The PAXAFE documents each accepted sample must map to, written out from the sample file. */
 export const acceptedSampleDtos: Record<string, ReturnType<typeof dtos>> = {
   'Standard Temperature Shipment': dtos({
     deviceId: 'A571992',
     imei: '863257063350583',
     timestamp: 1739215646000,
-    temperature: 10.078125,
-    humidity: 38.70000076293945,
+    temperature: 10.08,
+    humidity: 38.7,
     light: 0,
-    accelerometer: { x: -0.5625, y: -0.4375, z: 0.6875, magnitude: 0.9901862198596787 },
+    accelerometer: { x: -0.563, y: -0.438, z: 0.688, magnitude: 0.99 },
     latitude: 40.810562,
     longitude: -73.879285,
     accuracy: 23,
+    category: 'High',
     source: 'WiFi',
-    address: '114 Hunts Point Market, Bronx, NY 10474, USA',
+    address: address('114 Hunts Point Market, Bronx, NY 10474, USA', '114 Hunts Point Market', 'Bronx', 'NY', '10474', 'USA'),
     battery: 65,
     dbm: -100,
     wifi: 5,
@@ -107,8 +132,9 @@ export const acceptedSampleDtos: Record<string, ReturnType<typeof dtos>> = {
     latitude: 37.7749,
     longitude: -122.4194,
     accuracy: 5,
+    category: 'High',
     source: 'GPS',
-    address: 'San Francisco, CA 94102, USA',
+    address: address('San Francisco, CA 94102, USA', null, 'San Francisco', 'CA', '94102', 'USA'),
     battery: 82,
     dbm: -75,
     wifi: 0,
@@ -117,15 +143,16 @@ export const acceptedSampleDtos: Record<string, ReturnType<typeof dtos>> = {
     deviceId: 'B234567',
     imei: '866088073468440',
     timestamp: 1739305646000,
-    temperature: 4.625,
+    temperature: 4.63,
     humidity: 55,
     light: 0,
     accelerometer: { x: 0.125, y: -0.25, z: 0.976, magnitude: 1.01 },
     latitude: 37.5407,
     longitude: -77.436,
     accuracy: 5,
+    category: 'High',
     source: 'GPS',
-    address: 'Richmond, VA 23219, USA',
+    address: address('Richmond, VA 23219, USA', null, 'Richmond', 'VA', '23219', 'USA'),
     battery: 82,
     dbm: -74,
     wifi: 0,
@@ -141,8 +168,9 @@ export const acceptedSampleDtos: Record<string, ReturnType<typeof dtos>> = {
     latitude: 51.5074,
     longitude: -0.1278,
     accuracy: 500,
+    category: 'Medium',
     source: 'Cellular',
-    address: 'London, UK',
+    address: address('London, UK', null, 'London', null, null, 'UK'),
     battery: 45,
     dbm: -90,
     wifi: 0,
@@ -151,15 +179,16 @@ export const acceptedSampleDtos: Record<string, ReturnType<typeof dtos>> = {
     deviceId: 'F678901',
     imei: '866088073468444',
     timestamp: 1739734046000,
-    temperature: 6.125,
+    temperature: 6.13,
     humidity: 41,
     light: 3.2,
     accelerometer: { x: -0.063, y: 0.016, z: 0.996, magnitude: 0.998 },
     latitude: 43.0731,
     longitude: -89.4012,
     accuracy: 31,
+    category: 'High',
     source: 'WiFi',
-    address: 'Madison, WI 53703, USA',
+    address: address('Madison, WI 53703, USA', null, 'Madison', 'WI', '53703', 'USA'),
     battery: 58,
     dbm: -88,
     wifi: 6,
@@ -175,6 +204,7 @@ export const acceptedSampleDtos: Record<string, ReturnType<typeof dtos>> = {
     latitude: 35.6762,
     longitude: 139.6503,
     accuracy: null,
+    category: null,
     source: null,
     address: null,
     battery: null,
@@ -192,10 +222,22 @@ export const acceptedSampleDtos: Record<string, ReturnType<typeof dtos>> = {
     latitude: 35.2271,
     longitude: -80.8431,
     accuracy: 6,
+    category: 'High',
     source: 'GPS',
-    address: 'Charlotte, NC 28202, USA',
+    address: address('Charlotte, NC 28202, USA', null, 'Charlotte', 'NC', '28202', 'USA'),
     battery: 76,
     dbm: -72,
     wifi: 0,
   }),
+};
+
+/** Probe temperature and quality flags each accepted sample must be stored with. */
+export const acceptedSampleMetadata: Record<string, { probe: number | null; flags: string[] }> = {
+  'Standard Temperature Shipment': { probe: 9.94, flags: [] },
+  'GPS Location Shipment': { probe: 3.88, flags: [] },
+  'Vaccine Shipment Checkpoint': { probe: null, flags: ['probe_temperature_sentinel'] },
+  'Cellular Location Only': { probe: null, flags: ['probe_temperature_sentinel'] },
+  'Clinical Supply Shipment': { probe: 6, flags: [] },
+  'Minimal Data Payload': { probe: null, flags: [] },
+  'Vaccine Shipment Southbound': { probe: 4.63, flags: [] },
 };

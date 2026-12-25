@@ -164,6 +164,8 @@ describe('readiness timeout', () => {
       ping: () => new Promise((_, reject) => setTimeout(() => reject(new Error('Connection is closed.')), 1500)),
       disconnect: () => {},
       on: () => readinessClient,
+      once: () => readinessClient,
+      off: () => readinessClient,
     };
     const testApp = await buildTestApp({}, { readinessClient: readinessClient as never });
     const response = await testApp.app.inject({ method: 'GET', url: '/ready' });

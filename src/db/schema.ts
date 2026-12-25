@@ -11,6 +11,7 @@ import {
   jsonb,
   pgTable,
   text,
+  timestamp,
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
@@ -47,7 +48,10 @@ export const readings = pgTable(
     uuid: uuid('uuid').notNull().default(sql`uuidv7()`),
     deviceId: bigint('device_id', { mode: 'number' }).notNull(),
     timestamp: bigint('timestamp', { mode: 'number' }).notNull(),
+    accountId: bigint('account_id', { mode: 'number' }),
+    shipmentId: text('shipment_id'),
     temperature: doublePrecision('temperature'),
+    probeTemperature: doublePrecision('probe_temperature'),
     humidity: doublePrecision('humidity'),
     lightLevel: doublePrecision('light_level'),
     accelerometerX: doublePrecision('accelerometer_x'),
@@ -56,13 +60,14 @@ export const readings = pgTable(
     accelerometerMagnitude: doublePrecision('accelerometer_magnitude'),
     latitude: doublePrecision('latitude'),
     longitude: doublePrecision('longitude'),
-    locationAccuracy: doublePrecision('location_accuracy'),
+    locationAccuracy: integer('location_accuracy'),
     locationAccuracyCategory: text('location_accuracy_category'),
     locationSource: text('location_source'),
     fullAddress: text('full_address'),
-    batteryLevel: doublePrecision('battery_level'),
+    batteryLevel: integer('battery_level'),
     cellularDbm: doublePrecision('cellular_dbm'),
     wifiAccessPoints: integer('wifi_access_points'),
+    qualityFlags: text('quality_flags').array().notNull().default(sql`'{}'::text[]`),
     location: geography('location').generatedAlwaysAs(
       sql`ST_SetSRID(ST_MakePoint(longitude, latitude), 4326)::geography`,
     ),
@@ -72,6 +77,8 @@ export const readings = pgTable(
     unique('uq_readings_uuid').on(t.uuid),
     unique('uq_readings_device_ts').on(t.deviceId, t.timestamp),
     index('ix_readings_location').using('gist', t.location),
+    index('ix_readings_shipment_ts').on(t.shipmentId, t.timestamp).where(sql`${t.shipmentId} IS NOT NULL`),
+    index('ix_readings_account_ts').on(t.accountId, t.timestamp).where(sql`${t.accountId} IS NOT NULL`),
   ],
 );
 
@@ -89,6 +96,35 @@ export const readingPayloads = pgTable(
       columns: [t.readingId],
       foreignColumns: [readings.id],
     }).onDelete('cascade'),
+  ],
+);
+
+export const QUARANTINE_STAGES = ['validation', 'transform', 'conflict'] as const;
+export type QuarantineStage = (typeof QUARANTINE_STAGES)[number];
+
+// One row per distinct rejected body and stage; a repeat delivery bumps receive_count instead of adding a row.
+export const quarantinedPayloads = pgTable(
+  'quarantined_payloads',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    uuid: uuid('uuid').notNull().default(sql`uuidv7()`),
+    stage: text('stage').$type<QuarantineStage>().notNull(),
+    bodySha256: text('body_sha256').notNull(),
+    reason: text('reason').notNull(),
+    deviceImei: text('device_imei'),
+    entryTimeEpoch: bigint('entry_time_epoch', { mode: 'number' }),
+    body: jsonb('body').notNull(),
+    receiveCount: integer('receive_count').notNull().default(1),
+    firstReceivedAt: timestamp('first_received_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    lastReceivedAt: timestamp('last_received_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    replayedAt: timestamp('replayed_at', { withTimezone: true, mode: 'date' }),
+    replayJobId: text('replay_job_id'),
+  },
+  (t) => [
+    unique('uq_quarantined_payloads_uuid').on(t.uuid),
+    unique('uq_quarantined_payloads_stage_body').on(t.stage, t.bodySha256),
+    index('ix_quarantined_payloads_last_received').on(t.lastReceivedAt.desc()),
+    check('ck_quarantined_payloads_stage', sql`${t.stage} IN ('validation', 'transform', 'conflict')`),
   ],
 );
 

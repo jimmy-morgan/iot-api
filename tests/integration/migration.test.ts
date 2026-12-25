@@ -8,8 +8,6 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { loadMigrateConfig } from '../../src/config/env.js';
 import { createDb } from '../../src/db/client.js';
 import { devices, readingPayloads, readings } from '../../src/db/schema.js';
-import { toPaxafe } from '../../src/transform/tive-to-paxafe.js';
-import type { TivePayload } from '../../src/transform/types.js';
 import { validateLocation, validateSensor } from '../../src/validation/paxafe.js';
 import { testDbEnv } from './global-setup.js';
 
@@ -148,30 +146,39 @@ async function seedOldTables(): Promise<{ id: number; uuid: string; seed: OldRea
   return inserted;
 }
 
+const roundOrNull = (value: number | null) => (value === null ? null : Math.round(value));
+
+/** The documents the devices_readings migration rebuilds from the old columns, with 0002's integer rounding. */
 function expectedPaxafe(seed: OldReading) {
-  const [X, Y, Z, G] = seed.accelerometer;
-  const tive: TivePayload = {
-    DeviceId: seed.imei,
-    DeviceName: seed.name,
-    EntryTimeEpoch: seed.timestamp,
-    Temperature: { Celsius: seed.temperature },
-    Humidity: { Percentage: seed.humidity },
-    Light: { Lux: seed.light },
-    Accelerometer: seed.accelerometer.every((value) => value === null) ? null : { X, Y, Z, G },
-    Battery: { Percentage: seed.battery },
-    Cellular: { Dbm: seed.dbm },
-    Location: {
-      Latitude: seed.latitude,
-      Longitude: seed.longitude,
-      FormattedAddress: seed.address,
-      LocationMethod: seed.source,
-      Accuracy: { Meters: seed.accuracy },
-      WifiAccessPointUsedCount: seed.wifi,
+  const [x, y, z, magnitude] = seed.accelerometer;
+  const identity = {
+    device_id: seed.name,
+    device_imei: seed.imei,
+    timestamp: seed.timestamp,
+    provider: seed.provider,
+    type: seed.type,
+  };
+  return {
+    sensor: {
+      ...identity,
+      temperature: seed.temperature,
+      humidity: seed.humidity,
+      light_level: seed.light,
+      accelerometer: seed.accelerometer.every((value) => value === null) ? null : { x, y, z, magnitude },
+    },
+    location: {
+      ...identity,
+      latitude: seed.latitude,
+      longitude: seed.longitude,
+      location_accuracy: roundOrNull(seed.accuracy),
+      location_accuracy_category: null,
+      location_source: seed.source,
+      address: { full_address: seed.address },
+      battery_level: roundOrNull(seed.battery),
+      cellular_dbm: seed.dbm,
+      wifi_access_points: seed.wifi,
     },
   };
-  const { sensor, location } = toPaxafe(tive);
-  const identity = { provider: seed.provider, type: seed.type };
-  return { sensor: { ...sensor, ...identity }, location: { ...location, ...identity } };
 }
 
 describe('devices_readings migration', () => {
@@ -230,11 +237,11 @@ describe('devices_readings migration', () => {
         accelerometerMagnitude: seed.accelerometer[3],
         latitude: seed.latitude,
         longitude: seed.longitude,
-        locationAccuracy: seed.accuracy,
+        locationAccuracy: roundOrNull(seed.accuracy),
         locationAccuracyCategory: null,
         locationSource: seed.source,
         fullAddress: seed.address,
-        batteryLevel: seed.battery,
+        batteryLevel: roundOrNull(seed.battery),
         cellularDbm: seed.dbm,
         wifiAccessPoints: seed.wifi,
       });

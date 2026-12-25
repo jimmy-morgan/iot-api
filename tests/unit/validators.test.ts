@@ -102,8 +102,14 @@ describe('Tive validator', () => {
 describe('PAXAFE location validator', () => {
   const location = () => toPaxafe(sample('Standard Temperature Shipment')).location;
 
-  it('accepts fractional accuracy and battery readings', () => {
-    expect(validateLocation({ ...location(), location_accuracy: 0.4, battery_level: 87.5 })).toBe(true);
+  it('holds accuracy and battery to the schema integers', () => {
+    expect(validateLocation({ ...location(), location_accuracy: 0.4 })).toBe(false);
+    expect(validateLocation({ ...location(), battery_level: 87.5 })).toBe(false);
+  });
+
+  it('accepts the documented accuracy categories only', () => {
+    expect(validateLocation({ ...location(), location_accuracy_category: 'Low' })).toBe(true);
+    expect(validateLocation({ ...location(), location_accuracy_category: 'Excellent' })).toBe(false);
   });
 
   it('keeps the battery bounds', () => {

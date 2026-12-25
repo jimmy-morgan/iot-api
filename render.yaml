@@ -1,0 +1,91 @@
+# Render Blueprint: New > Blueprint, point it at this repo. Free plans throughout.
+# The free web plan has no background workers, so the API runs the worker in-process and migrates on start.
+# Free web services sleep after 15 minutes idle; the first request after that takes about a minute.
+services:
+  - type: web
+    name: iot-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /ready
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 3000
+      - key: TRUST_PROXY
+        value: "true"
+      - key: TIVE_API_KEY
+        generateValue: true
+      # Set to sender=<key> and give the same key to the iot-sender service.
+      - key: ADDITIONAL_API_KEYS
+        sync: false
+      - key: POSTGRES_HOST
+        fromDatabase: { name: iot-postgres, property: host }
+      - key: POSTGRES_PORT
+        fromDatabase: { name: iot-postgres, property: port }
+      - key: POSTGRES_USER
+        fromDatabase: { name: iot-postgres, property: user }
+      - key: POSTGRES_PASSWORD
+        fromDatabase: { name: iot-postgres, property: password }
+      - key: POSTGRES_DB
+        fromDatabase: { name: iot-postgres, property: database }
+      - key: DATABASE_POOL_MAX
+        value: 5
+      - key: VALKEY_URL
+        fromService: { type: keyvalue, name: iot-valkey, property: connectionString }
+      - key: VALKEY_CONNECT_TIMEOUT_MS
+        value: 5000
+      - key: VALKEY_COMMAND_TIMEOUT_MS
+        value: 2000
+      - key: RATE_LIMIT_MAX
+        value: 300
+      - key: RATE_LIMIT_WINDOW_MS
+        value: 60000
+      - key: JOB_ATTEMPTS
+        value: 6
+      - key: JOB_BACKOFF_MS
+        value: 1000
+      - key: WORKER_IN_PROCESS
+        value: "true"
+      - key: WORKER_CONCURRENCY
+        value: 5
+      - key: MIGRATE_ON_START
+        value: "true"
+      - key: QUEUE_UI_ENABLED
+        value: "false"
+      - key: DOCS_ENABLED
+        value: "true"
+
+  - type: web
+    name: iot-sender
+    runtime: docker
+    repo: https://github.com/jimmy-morgan/iot-sender
+    plan: free
+    healthCheckPath: /health
+    # HOST and PORT come from the image (0.0.0.0:3001).
+    envVars:
+      # The iot-api service's public URL, e.g. https://iot-api-xxxx.onrender.com
+      - key: API_URL
+        sync: false
+      # The key from iot-api's ADDITIONAL_API_KEYS (sender=<key>)
+      - key: TIVE_API_KEY
+        sync: false
+      - key: REQUEST_TIMEOUT_MS
+        value: 10000
+
+  # Private-network only (empty allow list), no AUTH needed; noeviction makes a full instance refuse new jobs
+  # (503) instead of silently dropping queued ones.
+  - type: keyvalue
+    name: iot-valkey
+    plan: free
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+databases:
+  - name: iot-postgres
+    plan: free
+    postgresMajorVersion: "18"
+    databaseName: iot
+    user: iot

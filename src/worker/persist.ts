@@ -1,6 +1,7 @@
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
-import type { Db } from '../db/client.js';
+import type { Db, Transaction } from '../db/client.js';
+import { recordQuarantine } from '../db/quarantine.js';
 import { devices, readingPayloads, readings, type NewDevice, type NewReading } from '../db/schema.js';
 import type { PaxafeLocation, PaxafeSensor, TivePayload } from '../transform/types.js';
 
@@ -17,12 +18,39 @@ export interface PersistOverrides {
 }
 
 export type PersistResult =
-  | { status: 'duplicate' }
+  | { status: 'duplicate'; reading_uuid: string | null }
+  | { status: 'conflict'; reading_uuid: string; quarantine_uuid: string }
   | { status: 'stored'; device_uuid: string; reading_uuid: string };
 
 // Strictly newer, so a duplicate or late delivery never overwrites the device's details.
 const fromNewerReading = (column: AnyPgColumn) =>
   sql`CASE WHEN excluded.last_seen_at > ${devices.lastSeenAt} THEN excluded.${sql.identifier(column.name)} ELSE ${column} END`;
+
+// First write wins. A redelivery that maps to the same PAXAFE documents is a plain duplicate; one that
+// doesn't is a different reading claiming the same device and time, which is kept for review.
+async function resolveExisting(
+  tx: Transaction,
+  deviceId: number,
+  input: PersistInput,
+): Promise<Exclude<PersistResult, { status: 'stored' }>> {
+  const [existing] = await tx
+    .select({
+      uuid: readings.uuid,
+      same: sql<boolean | null>`${readingPayloads.paxafeSensor} = ${JSON.stringify(input.payloads.paxafeSensor)}::jsonb
+        AND ${readingPayloads.paxafeLocation} = ${JSON.stringify(input.payloads.paxafeLocation)}::jsonb`,
+    })
+    .from(readings)
+    .leftJoin(readingPayloads, eq(readingPayloads.readingId, readings.id))
+    .where(and(eq(readings.deviceId, deviceId), eq(readings.timestamp, input.reading.timestamp)));
+  if (!existing || existing.same !== false) return { status: 'duplicate', reading_uuid: existing?.uuid ?? null };
+
+  const quarantineUuid = await recordQuarantine(tx, {
+    stage: 'conflict',
+    reason: `conflicts_with_reading:${existing.uuid}`,
+    body: input.payloads.tivePayload,
+  });
+  return { status: 'conflict', reading_uuid: existing.uuid, quarantine_uuid: quarantineUuid };
+}
 
 export function persistReading(db: Db, input: PersistInput, overrides: PersistOverrides = {}): Promise<PersistResult> {
   return db.transaction(async (tx) => {
@@ -47,7 +75,7 @@ export function persistReading(db: Db, input: PersistInput, overrides: PersistOv
       .values({ ...input.reading, deviceId: device!.id, uuid: overrides.readingUuid })
       .onConflictDoNothing({ target: [readings.deviceId, readings.timestamp] })
       .returning({ id: readings.id, uuid: readings.uuid });
-    if (!reading) return { status: 'duplicate' } as const;
+    if (!reading) return resolveExisting(tx, device!.id, input);
 
     await tx.insert(readingPayloads).values({ readingId: reading.id, ...input.payloads });
     return { status: 'stored', device_uuid: device!.uuid, reading_uuid: reading.uuid } as const;

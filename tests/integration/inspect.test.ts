@@ -17,7 +17,7 @@ const UNKNOWN_JOB_ID = `tive-${'0'.repeat(64)}`;
 const UNKNOWN_UUID = '019b4f2e-0000-7000-8000-000000000000';
 
 const { db, pool } = createDb({ ...loadMigrateConfig(testDbEnv()), DATABASE_POOL_MAX: 4 }, { warn: () => {} });
-const processor = createProcessor({ db, logger: { info: vi.fn(), error: vi.fn() } });
+const processor = createProcessor({ db, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } });
 const processPayload = (payload: TivePayload) => processor({ id: 'inspect-test', data: payload });
 
 let testApp: TestApp;
@@ -109,7 +109,7 @@ describe('inspection routes', () => {
 
     it('reports duplicate, legacy and failed outcomes from the job', async () => {
       const outcomes: Record<string, () => unknown> = {
-        duplicate: () => ({ status: 'duplicate' }),
+        duplicate: () => ({ status: 'duplicate', reading_uuid: null }),
         legacy: () => ({ status: 'stored', sensor_uuid: UNKNOWN_UUID, location_uuid: UNKNOWN_UUID }),
         unrecoverable: () => {
           throw new UnrecoverableError('paxafe_validation_failed');
@@ -181,22 +181,26 @@ describe('inspection routes', () => {
       expect(response.json()).toEqual({
         uuid: result.reading_uuid,
         timestamp: payload.EntryTimeEpoch,
-        temperature: 10.078125,
-        humidity: 38.70000076293945,
+        account_id: 478,
+        shipment_id: 'CL-13686/PHARMA-SHIP/COLD-LOGISTICS',
+        temperature: 10.08,
+        probe_temperature: 9.94,
+        humidity: 38.7,
         light_level: 0,
-        accelerometer_x: -0.5625,
-        accelerometer_y: -0.4375,
-        accelerometer_z: 0.6875,
-        accelerometer_magnitude: 0.9901862198596787,
+        accelerometer_x: -0.563,
+        accelerometer_y: -0.438,
+        accelerometer_z: 0.688,
+        accelerometer_magnitude: 0.99,
         latitude: 40.810562,
         longitude: -73.879285,
         location_accuracy: 23,
-        location_accuracy_category: null,
+        location_accuracy_category: 'High',
         location_source: 'WiFi',
         full_address: '114 Hunts Point Market, Bronx, NY 10474, USA',
         battery_level: 65,
         cellular_dbm: -100,
         wifi_access_points: 5,
+        quality_flags: [],
         location: { type: 'Point', coordinates: [-73.879285, 40.810562] },
         device: {
           uuid: result.device_uuid,

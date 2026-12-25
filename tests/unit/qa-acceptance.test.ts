@@ -53,7 +53,7 @@ describe('TC-12: Tive to PAXAFE transformation', () => {
     expect(validateSensor(dto.sensor)).toBe(true);
     expect(validateLocation(dto.location)).toBe(true);
 
-    const { device, reading } = toDeviceAndReading(dto.sensor, dto.location);
+    const { device, reading } = toDeviceAndReading(dto);
     expect(device).toEqual({
       imei: '866088073468441',
       name: 'C345678',
@@ -64,7 +64,10 @@ describe('TC-12: Tive to PAXAFE transformation', () => {
     });
     expect(reading).toEqual({
       timestamp: 1739388446000,
+      accountId: 478,
+      shipmentId: null,
       temperature: -18.5,
+      probeTemperature: null,
       humidity: 25,
       lightLevel: 0,
       accelerometerX: 0,
@@ -74,12 +77,13 @@ describe('TC-12: Tive to PAXAFE transformation', () => {
       latitude: 51.5074,
       longitude: -0.1278,
       locationAccuracy: 500,
-      locationAccuracyCategory: null,
+      locationAccuracyCategory: 'Medium',
       locationSource: 'Cellular',
       fullAddress: 'London, UK',
       batteryLevel: 45,
       cellularDbm: -90,
       wifiAccessPoints: 0,
+      qualityFlags: ['probe_temperature_sentinel'],
     });
   });
 
@@ -95,7 +99,7 @@ describe('TC-12: Tive to PAXAFE transformation', () => {
     const dto = toPaxafe(payload);
     expect(validateSensor(dto.sensor)).toBe(true);
     expect(validateLocation(dto.location)).toBe(true);
-    const { reading } = toDeviceAndReading(dto.sensor, dto.location);
+    const { reading } = toDeviceAndReading(dto);
     expect(reading).toMatchObject({
       temperature: 0,
       lightLevel: 0,
@@ -273,6 +277,7 @@ describe('TC-20: migration artifacts', () => {
     expect(dockerfile).toMatch(/COPY\s+drizzle\s+\.\/drizzle/);
     expect(dockerfile).toMatch(/COPY\s+schemas\s+\.\/schemas/);
     expect(dockerfile).toContain('--omit=dev');
-    expect(read('src/server.ts')).not.toContain('migrate');
+    // The API migrates only when asked to, for single-service hosting.
+    expect(read('src/server.ts')).toMatch(/if \(config\.MIGRATE_ON_START\) await runMigrations/);
   });
 });

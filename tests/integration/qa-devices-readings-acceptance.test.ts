@@ -9,7 +9,7 @@ import type { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadApiConfig, loadMigrateConfig } from '../../src/config/env.js';
 import { createDb } from '../../src/db/client.js';
-import { devices, readingPayloads, readings } from '../../src/db/schema.js';
+import { devices, quarantinedPayloads, readingPayloads, readings } from '../../src/db/schema.js';
 import { closeValkeyClient, createValkeyClient, waitUntilReady } from '../../src/lib/valkey.js';
 import { toPaxafe } from '../../src/transform/tive-to-paxafe.js';
 import type { TivePayload } from '../../src/transform/types.js';
@@ -23,7 +23,7 @@ const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const migrationsFolder = fileURLToPath(new URL('../../drizzle', import.meta.url));
 
 const { db, pool } = createDb({ ...loadMigrateConfig(testDbEnv()), DATABASE_POOL_MAX: 8 }, { warn: () => {} });
-const processor = createProcessor({ db, logger: { info: vi.fn(), error: vi.fn() } });
+const processor = createProcessor({ db, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } });
 const processPayload = (payload: TivePayload) => processor({ id: 'qa-iot-2', data: payload });
 
 async function rowsFor(imei: string) {
@@ -120,18 +120,34 @@ describe('worker stores devices, readings and reading_payloads', () => {
     expect(validateLocation(firstPayloads.paxafeLocation)).toBe(true);
   });
 
-  it('TC-2: a redelivery with different values is a duplicate: first write wins and the device is unchanged', async () => {
+  it('TC-2: first write wins; an identical redelivery is a duplicate and a different one a quarantined conflict', async () => {
     const first = uniquePayload();
     await processPayload(first);
     const before = await rowsFor(first.DeviceId);
+    const readingUuid = before.readings[0]!.uuid;
 
     const changed = { ...first, DeviceName: 'QA-RENAMED', Temperature: { Celsius: -3.5 } };
-    expect(await processPayload(changed)).toEqual({ status: 'duplicate' });
-    expect(await processPayload(first)).toEqual({ status: 'duplicate' });
+    expect(await processPayload(changed)).toEqual({
+      status: 'conflict',
+      reading_uuid: readingUuid,
+      quarantine_uuid: expect.any(String),
+    });
+    expect(await processPayload(first)).toEqual({ status: 'duplicate', reading_uuid: readingUuid });
+
+    const [conflict] = await db
+      .select()
+      .from(quarantinedPayloads)
+      .where(eq(quarantinedPayloads.deviceImei, first.DeviceId));
+    expect(conflict).toMatchObject({
+      stage: 'conflict',
+      reason: `conflicts_with_reading:${readingUuid}`,
+      body: changed,
+      receiveCount: 1,
+    });
 
     const after = await rowsFor(first.DeviceId);
     expect(after.readings).toHaveLength(1);
-    expect(after.readings[0]).toMatchObject({ uuid: before.readings[0]!.uuid, temperature: 10.078125 });
+    expect(after.readings[0]).toMatchObject({ uuid: readingUuid, temperature: 10.08 });
     expect(after.payloads).toHaveLength(1);
     expect(after.payloads[0]!.tivePayload).toEqual(first);
     expect(after.device).toEqual(before.device);
@@ -173,7 +189,7 @@ describe('worker stores devices, readings and reading_payloads', () => {
     expect(device).toMatchObject({ firstSeenAt: base.EntryTimeEpoch, lastSeenAt: base.EntryTimeEpoch + 4000 });
   });
 
-  it('TC-5: zeros stay zero, nulls stay null and fractional accuracy and battery stay fractional', async () => {
+  it('TC-5: zeros stay zero, nulls stay null and fractional accuracy and battery round to integers', async () => {
     const base = uniquePayload();
     const zeros: TivePayload = {
       ...base,
@@ -221,7 +237,7 @@ describe('worker stores devices, readings and reading_payloads', () => {
       accelerometerMagnitude: null,
       batteryLevel: null,
     });
-    expect(fractionRow).toMatchObject({ locationAccuracy: 0.4, batteryLevel: 87.5 });
+    expect(fractionRow).toMatchObject({ locationAccuracy: 0, batteryLevel: 88 });
   });
 
   it('TC-6: location is the point at longitude, latitude and an ST_DWithin radius query returns exactly the readings inside', async () => {
@@ -365,7 +381,7 @@ describe('inspection endpoints', () => {
     expect(body).toMatchObject({
       uuid: result.reading_uuid,
       timestamp: payload.EntryTimeEpoch,
-      temperature: 10.078125,
+      temperature: 10.08,
       latitude: 40.810562,
       longitude: -73.879285,
       location_accuracy: 23,
@@ -615,10 +631,10 @@ describe('devices_readings migration', () => {
         accelerometerMagnitude: g,
         latitude: row.latitude,
         longitude: row.longitude,
-        locationAccuracy: row.accuracy,
+        locationAccuracy: row.accuracy === null ? null : Math.round(row.accuracy),
         locationSource: row.source,
         fullAddress: row.address,
-        batteryLevel: row.battery,
+        batteryLevel: row.battery === null ? null : Math.round(row.battery),
         cellularDbm: row.dbm,
         wifiAccessPoints: row.wifi,
       });
@@ -637,16 +653,17 @@ describe('devices_readings migration', () => {
         ...identity,
         latitude: row.latitude,
         longitude: row.longitude,
-        location_accuracy: row.accuracy,
+        location_accuracy: row.accuracy === null ? null : Math.round(row.accuracy),
         location_accuracy_category: null,
         location_source: row.source,
         address: { full_address: row.address },
-        battery_level: row.battery,
+        battery_level: row.battery === null ? null : Math.round(row.battery),
         cellular_dbm: row.dbm,
         wifi_access_points: row.wifi,
       });
-      expect(Object.keys(documents.paxafeSensor).sort()).toEqual(Object.keys(shape.sensor).sort());
-      expect(Object.keys(documents.paxafeLocation).sort()).toEqual(Object.keys(shape.location).sort());
+      // Migrated documents keep the fields they had; the transform has since added optional ones.
+      expect(Object.keys(shape.sensor)).toEqual(expect.arrayContaining(Object.keys(documents.paxafeSensor)));
+      expect(Object.keys(shape.location)).toEqual(expect.arrayContaining(Object.keys(documents.paxafeLocation)));
       expect(validateSensor(documents.paxafeSensor), row.name).toBe(true);
       expect(validateLocation(documents.paxafeLocation), row.name).toBe(true);
     });

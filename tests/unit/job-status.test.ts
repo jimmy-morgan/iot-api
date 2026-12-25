@@ -29,11 +29,32 @@ describe('mapJobStatus', () => {
     });
   });
 
-  it('reports a duplicate job', () => {
+  it('reports a duplicate job with the reading already stored', () => {
+    const returnvalue = { status: 'duplicate', reading_uuid: 'r-uuid' };
+    expect(mapJobStatus(JOB_ID, 'completed', { returnvalue, failedReason: '' })).toEqual({
+      job_id: JOB_ID,
+      state: 'completed',
+      outcome: 'duplicate',
+      reading_uuid: 'r-uuid',
+    });
+  });
+
+  it('reports a duplicate completed before reading_uuid was returned', () => {
     expect(mapJobStatus(JOB_ID, 'completed', { returnvalue: { status: 'duplicate' }, failedReason: '' })).toEqual({
       job_id: JOB_ID,
       state: 'completed',
       outcome: 'duplicate',
+      reading_uuid: null,
+    });
+  });
+
+  it('reports a conflict with the reading that won', () => {
+    const returnvalue = { status: 'conflict', reading_uuid: 'r-uuid', quarantine_uuid: 'q-uuid' };
+    expect(mapJobStatus(JOB_ID, 'completed', { returnvalue, failedReason: '' })).toEqual({
+      job_id: JOB_ID,
+      state: 'completed',
+      outcome: 'conflict',
+      reading_uuid: 'r-uuid',
     });
   });
 

@@ -32,6 +32,7 @@ export function testApiConfig(overrides: Record<string, string> = {}) {
 export interface TestApp {
   app: FastifyInstance;
   queueName: string;
+  quarantineQueueName: string;
   nameSpace: string;
   /** Removes the queue and rate-limit keys this app created, then closes it. */
   cleanup(): Promise<void>;
@@ -46,8 +47,9 @@ export async function buildTestApp(
   const config = testApiConfig(overrides);
   const id = randomUUID();
   const queueName = `tive-test-${id}`;
+  const quarantineQueueName = `tive-quarantine-test-${id}`;
   const nameSpace = `iot-api-rl-test-${id}:`;
-  const app = await buildApp(config, { queueName, rateLimitNameSpace: nameSpace, ...deps });
+  const app = await buildApp(config, { queueName, quarantineQueueName, rateLimitNameSpace: nameSpace, ...deps });
   await app.ready();
   if (waitForValkey) {
     const { rateLimitClient, queueConnection, readinessClient } = app.clients;
@@ -57,11 +59,14 @@ export async function buildTestApp(
   return {
     app,
     queueName,
+    quarantineQueueName,
     nameSpace,
     async cleanup() {
       if (waitForValkey) {
-        const { rateLimitClient, queue } = app.clients;
-        if (typeof queue.obliterate === 'function') await queue.obliterate({ force: true });
+        const { rateLimitClient, queue, quarantineQueue } = app.clients;
+        for (const created of [queue, quarantineQueue]) {
+          if (typeof created.obliterate === 'function') await created.obliterate({ force: true });
+        }
         const keys = await rateLimitClient.keys(`${nameSpace}*`);
         if (keys.length > 0) await rateLimitClient.del(...keys);
       }

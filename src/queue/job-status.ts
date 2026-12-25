@@ -5,7 +5,7 @@ import type { TiveQueue } from './tive-queue.js';
 export interface JobStatus {
   job_id: string;
   state: 'waiting' | 'active' | 'completed' | 'failed';
-  outcome: 'stored' | 'duplicate' | 'failed' | null;
+  outcome: 'stored' | 'duplicate' | 'conflict' | 'failed' | null;
   device_uuid?: string | null;
   reading_uuid?: string | null;
   failure_reason?: string;
@@ -19,9 +19,11 @@ type FinishedJob = Pick<Job, 'returnvalue' | 'failedReason'>;
 function completedOutcome(returnvalue: unknown): Pick<JobStatus, 'outcome' | 'device_uuid' | 'reading_uuid'> {
   if (typeof returnvalue !== 'object' || returnvalue === null) return { outcome: null };
   const value = returnvalue as Record<string, unknown>;
-  if (value.status === 'duplicate') return { outcome: 'duplicate' };
-  if (value.status !== 'stored') return { outcome: null };
   const text = (field: unknown) => (typeof field === 'string' ? field : null);
+  if (value.status === 'duplicate' || value.status === 'conflict') {
+    return { outcome: value.status, reading_uuid: text(value.reading_uuid) };
+  }
+  if (value.status !== 'stored') return { outcome: null };
   // Jobs completed before the devices/readings migration carry sensor_uuid, which the migration kept as the reading's.
   return {
     outcome: 'stored',

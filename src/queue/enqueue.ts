@@ -4,8 +4,11 @@ import { withValkeyTimeout } from '../lib/valkey.js';
 import type { TivePayload } from '../transform/types.js';
 import { TIVE_JOB_NAME, type TiveQueue } from './tive-queue.js';
 
-export function jobIdFor(payload: Pick<TivePayload, 'DeviceId' | 'EntryTimeEpoch'>): string {
-  return `tive-${sha256(`${payload.DeviceId}|${payload.EntryTimeEpoch}`).toString('hex')}`;
+// The whole body is part of the key: an identical redelivery reuses the job, while a different payload for
+// the same device and time gets its own job so the worker can report the conflict.
+export function jobIdFor(payload: TivePayload): string {
+  const body = sha256(JSON.stringify(payload)).toString('hex');
+  return `tive-${sha256(`${payload.DeviceId}|${payload.EntryTimeEpoch}|${body}`).toString('hex')}`;
 }
 
 function isStateMismatch(err: unknown): boolean {
