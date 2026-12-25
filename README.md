@@ -6,15 +6,15 @@ Receives Tive webhook payloads, queues them, transforms them to the PAXAFE senso
 
 ## For reviewers
 
-- **API:** _TBD_ (OpenAPI docs and a try-it console at `/docs`)
-- **Sender:** _TBD_ ([iot-sender](https://github.com/jimmy-morgan/iot-sender)); the browser asks for a shared password, sent with the API key
+- **API:** https://iot-api-aqqt.onrender.com (OpenAPI docs and a try-it console at [`/docs`](https://iot-api-aqqt.onrender.com/docs))
+- **Sender:** https://iot-sender.onrender.com ([iot-sender](https://github.com/jimmy-morgan/iot-sender)); the browser asks for a shared password, sent with the API key
 - **API key:** `reviewer` key sent separately. It can post readings and read every inspection route. Tive's own key can only post.
 - Free Render services sleep after 15 minutes idle. Open `<API>/health` first and allow about a minute for it to wake.
 
 From a clone of this repo:
 
 ```sh
-API=https://<api-host> KEY=<reviewer key>
+API=https://iot-api-aqqt.onrender.com KEY=<reviewer key>
 curl -s -X POST "$API/api/webhook/tive" -H "x-api-key: $KEY" -H 'content-type: application/json' \
   --data "$(jq '.payloads[0].payload' tests/fixtures/sample-tive-payloads.json)"      # 202 { job_id }
 curl -s -H "x-api-key: $KEY" "$API/api/jobs/<job_id>"                                  # outcome: stored
