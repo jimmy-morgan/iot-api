@@ -91,8 +91,8 @@ const US_STATE_AND_ZIP = /^([A-Z]{2})(?:\s+(\d{5}(?:-\d{4})?))?$/;
 
 /**
  * Best-effort split of Tive's one-line address, read from the right: country, then "ST 12345" when it
- * looks like a US state and ZIP, then locality; whatever is left is the street. `full_address` is always
- * the original text, so nothing is lost when the split guesses wrong.
+ * looks like a US state and ZIP, then locality. `street` stays null as in the PAXAFE example: the leading
+ * parts may be a street, a suite or a site name, and `full_address` always keeps the original text.
  */
 export function parseAddress(formatted: string | null | undefined): PaxafeAddress | null {
   if (typeof formatted !== 'string' || formatted.trim() === '') return null;
@@ -123,7 +123,6 @@ export function parseAddress(formatted: string | null | undefined): PaxafeAddres
     parts = parts.slice(0, -1);
   }
   address.locality = parts.at(-1) ?? null;
-  address.street = parts.length > 1 ? parts.slice(0, -1).join(', ') : null;
   return address;
 }
 

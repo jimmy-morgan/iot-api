@@ -86,7 +86,7 @@ export const readingPayloads = pgTable(
   'reading_payloads',
   {
     readingId: bigint('reading_id', { mode: 'number' }).primaryKey(),
-    tivePayload: jsonb('tive_payload').$type<TivePayload>(),
+    tivePayload: jsonb('tive_payload').$type<TivePayload>().notNull(),
     paxafeSensor: jsonb('paxafe_sensor').$type<PaxafeSensor>().notNull(),
     paxafeLocation: jsonb('paxafe_location').$type<PaxafeLocation>().notNull(),
   },

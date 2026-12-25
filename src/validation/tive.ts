@@ -1,3 +1,5 @@
+import type { ErrorObject } from 'ajv';
+import type { TivePayload } from '../transform/types.js';
 import { createAjv, INDEXED_TEXT, loadSchema, STORABLE_TEXT, WIFI_ACCESS_POINT_COUNT, type JsonSchema } from './ajv.js';
 
 const vendorSchema = loadSchema('tive-incoming-schema.json');
@@ -46,3 +48,37 @@ export const tiveDocSchema = {
 };
 
 export const validateTive = ajv.compile(tiveBodySchema);
+
+export const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+
+export type TiveValidator = ((data: unknown) => boolean) & { errors?: ErrorObject[] | null };
+
+// A device whose clock jumped ahead would otherwise move devices.last_seen_at into the future, and no later
+// reading could ever update that device's details again.
+export function createTiveValidator(now: () => number = Date.now): TiveValidator {
+  const validate: TiveValidator = (data) => {
+    if (!validateTive(data)) {
+      validate.errors = validateTive.errors;
+      return false;
+    }
+    const limit = now() + MAX_FUTURE_SKEW_MS;
+    if ((data as TivePayload).EntryTimeEpoch > limit) {
+      validate.errors = [
+        {
+          instancePath: '/EntryTimeEpoch',
+          schemaPath: '#/clockSkew',
+          keyword: 'clockSkew',
+          params: { limit },
+          message: 'must not be more than 24 hours ahead of the server clock',
+        },
+      ];
+      return false;
+    }
+    validate.errors = null;
+    return true;
+  };
+  return validate;
+}
+
+/** The schema plus the clock check, for the webhook and replay. */
+export const checkTive = createTiveValidator();

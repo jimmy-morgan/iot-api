@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TIVE_KEY_LABEL } from '../auth/api-key.js';
 
 type Env = Record<string, string | undefined>;
 
@@ -76,7 +77,7 @@ const additionalApiKeys = z
     const labels = new Set(entries.map((entry) => entry.label));
     if (
       labels.size !== entries.length ||
-      labels.has('tive') ||
+      labels.has(TIVE_KEY_LABEL) ||
       entries.some((entry) => !API_KEY_LABEL.test(entry.label) || entry.key === '')
     ) {
       ctx.addIssue({ code: 'custom', message: 'expected unique label=key pairs' });
@@ -148,7 +149,7 @@ export function loadApiConfig(env: Env = process.env) {
 }
 
 export function apiKeysOf(config: Pick<ApiConfig, 'TIVE_API_KEY' | 'ADDITIONAL_API_KEYS'>) {
-  return [{ label: 'tive', key: config.TIVE_API_KEY }, ...config.ADDITIONAL_API_KEYS];
+  return [{ label: TIVE_KEY_LABEL, key: config.TIVE_API_KEY }, ...config.ADDITIONAL_API_KEYS];
 }
 
 export function loadWorkerConfig(env: Env = process.env) {

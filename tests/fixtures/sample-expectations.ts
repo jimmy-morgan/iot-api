@@ -116,7 +116,7 @@ export const acceptedSampleDtos: Record<string, ReturnType<typeof dtos>> = {
     accuracy: 23,
     category: 'High',
     source: 'WiFi',
-    address: address('114 Hunts Point Market, Bronx, NY 10474, USA', '114 Hunts Point Market', 'Bronx', 'NY', '10474', 'USA'),
+    address: address('114 Hunts Point Market, Bronx, NY 10474, USA', null, 'Bronx', 'NY', '10474', 'USA'),
     battery: 65,
     dbm: -100,
     wifi: 5,

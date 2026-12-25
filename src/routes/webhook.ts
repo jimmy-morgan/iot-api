@@ -5,7 +5,7 @@ import { enqueueTivePayload } from '../queue/enqueue.js';
 import { enqueueQuarantine, type QuarantineQueue } from '../queue/quarantine-queue.js';
 import type { TiveQueue } from '../queue/tive-queue.js';
 import type { TivePayload } from '../transform/types.js';
-import { tiveDocSchema, validateTive } from '../validation/tive.js';
+import { checkTive, tiveDocSchema } from '../validation/tive.js';
 import { errorSchemas, SECURITY } from './openapi.js';
 
 export interface WebhookOptions {
@@ -60,7 +60,7 @@ export async function webhookRoutes(fastify: FastifyInstance, options: WebhookOp
           ...errorSchemas(401, 413, 415, 429, 503),
         },
       },
-      validatorCompiler: () => validateTive,
+      validatorCompiler: () => checkTive,
     },
     async (request, reply) => {
       const log = request.log.child({ api_key: request.apiKeyLabel });

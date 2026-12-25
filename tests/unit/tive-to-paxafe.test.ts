@@ -28,11 +28,7 @@ describe('toPaxafe', () => {
     const { sensor, location } = toPaxafe(tiveExample);
 
     expect(sensor).toEqual(sensorExample);
-    // The example leaves street null; the parser keeps "114 Hunts Point Market" rather than drop it.
-    expect(location).toEqual({
-      ...locationExample,
-      address: { ...locationExample.address, street: '114 Hunts Point Market' },
-    });
+    expect(location).toEqual(locationExample);
   });
 
   it('maps a full sample to rounded, complete sensor and location documents', () => {
@@ -63,7 +59,7 @@ describe('toPaxafe', () => {
         location_accuracy_category: 'High',
         location_source: 'WiFi',
         address: {
-          street: '114 Hunts Point Market',
+          street: null,
           locality: 'Bronx',
           state: 'NY',
           country: 'USA',
@@ -252,11 +248,11 @@ describe('parseAddress', () => {
   });
 
   it.each([
-    ['114 Hunts Point Market, Bronx, NY 10474, USA', parts('114 Hunts Point Market', 'Bronx', 'NY', '10474', 'USA')],
+    ['114 Hunts Point Market, Bronx, NY 10474, USA', parts(null, 'Bronx', 'NY', '10474', 'USA')],
     ['Boston, MA 02101, USA', parts(null, 'Boston', 'MA', '02101', 'USA')],
     ['London, UK', parts(null, 'London', null, null, 'UK')],
     ['Springfield, IL 62701', parts(null, 'Springfield', 'IL', '62701', null)],
-    ['Suite 4, 1 Main St, Austin, TX 78701-1234, USA', parts('Suite 4, 1 Main St', 'Austin', 'TX', '78701-1234', 'USA')],
+    ['Suite 4, 1 Main St, Austin, TX 78701-1234, USA', parts(null, 'Austin', 'TX', '78701-1234', 'USA')],
     ['Tokyo', parts(null, null, null, null, null)],
   ])('splits %j', (formatted, expected) => {
     expect(parseAddress(formatted)).toEqual({ ...expected, full_address: formatted });

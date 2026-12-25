@@ -10,7 +10,7 @@ import type { TivePayload } from '../../src/transform/types.js';
 import { createProcessor } from '../../src/worker/processor.js';
 import { uniquePayload } from '../fixtures/duplicates.js';
 import { testDbEnv } from './global-setup.js';
-import { API_KEY, buildTestApp, jsonHeaders, testApiConfig, type TestApp } from './helpers.js';
+import { API_KEY, buildTestApp, OPS_API_KEY, jsonHeaders, testApiConfig, type TestApp } from './helpers.js';
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const UNKNOWN_JOB_ID = `tive-${'0'.repeat(64)}`;
@@ -23,7 +23,7 @@ const processPayload = (payload: TivePayload) => processor({ id: 'inspect-test',
 let testApp: TestApp;
 let workerConnection: Redis;
 
-const get = (url: string, headers: Record<string, string> = { 'x-api-key': API_KEY }) =>
+const get = (url: string, headers: Record<string, string> = { 'x-api-key': OPS_API_KEY }) =>
   testApp.app.inject({ method: 'GET', url, headers });
 
 const post = (payload: TivePayload) =>
@@ -73,10 +73,21 @@ describe('inspection routes', () => {
     }
   });
 
+  it.each([
+    ['GET', '/api/readings'],
+    ['GET', `/api/jobs/tive-${'0'.repeat(64)}`],
+    ['GET', '/api/quarantine'],
+    ['POST', '/api/quarantine/00000000-0000-7000-8000-000000000000/replay'],
+  ] as const)('refuses the Tive key on %s %s with 403', async (method, url) => {
+    const response = await testApp.app.inject({ method, url, headers: { 'x-api-key': API_KEY } });
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toEqual({ error: 'forbidden' });
+  });
+
   it('shares the webhook rate limit and answers 429 with Retry-After', async () => {
     const limited = await buildTestApp({ RATE_LIMIT_MAX: '2' }, { db });
     try {
-      const inject = () => limited.app.inject({ method: 'GET', url: '/api/readings', headers: { 'x-api-key': API_KEY } });
+      const inject = () => limited.app.inject({ method: 'GET', url: '/api/readings', headers: { 'x-api-key': OPS_API_KEY } });
       expect((await inject()).statusCode).toBe(200);
       expect((await inject()).statusCode).toBe(200);
       const response = await inject();
@@ -271,7 +282,7 @@ describe('inspection routes', () => {
       const response = await unavailable.app.inject({
         method: 'GET',
         url: '/api/readings',
-        headers: { 'x-api-key': API_KEY },
+        headers: { 'x-api-key': OPS_API_KEY },
       });
       expect(response.statusCode).toBe(503);
       expect(response.json()).toEqual({ error: 'service_unavailable' });

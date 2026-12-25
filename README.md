@@ -4,8 +4,32 @@
 
 Receives Tive webhook payloads, queues them, transforms them to the PAXAFE sensor and location formats and stores each device once and each reading once in PostgreSQL. Payloads that can't be stored are kept in a quarantine for review and replay instead of being dropped.
 
-- **Deployed API:** _TBD_ (OpenAPI docs at `/docs`)
-- **Deployed sender:** _TBD_ ([iot-sender](https://github.com/jimmy-morgan/iot-sender))
+## For reviewers
+
+- **API:** _TBD_ (OpenAPI docs and a try-it console at `/docs`)
+- **Sender:** _TBD_ ([iot-sender](https://github.com/jimmy-morgan/iot-sender)); the browser asks for a shared password, sent with the API key
+- **API key:** `reviewer` key sent separately. It can post readings and read every inspection route. Tive's own key can only post.
+- Free Render services sleep after 15 minutes idle. Open `<API>/health` first and allow about a minute for it to wake.
+
+From a clone of this repo:
+
+```sh
+API=https://<api-host> KEY=<reviewer key>
+curl -s -X POST "$API/api/webhook/tive" -H "x-api-key: $KEY" -H 'content-type: application/json' \
+  --data "$(jq '.payloads[0].payload' tests/fixtures/sample-tive-payloads.json)"      # 202 { job_id }
+curl -s -H "x-api-key: $KEY" "$API/api/jobs/<job_id>"                                  # outcome: stored
+curl -s -H "x-api-key: $KEY" "$API/api/readings?limit=1" | jq '.readings[0].payloads'  # the two PAXAFE documents
+```
+
+**Decisions worth knowing first** (detail under [Design decisions](#design-decisions)):
+
+- **Async ingestion.** The webhook validates, queues to Valkey and answers `202`, so a PostgreSQL outage doesn't fail Tive's deliveries. A worker transforms, validates against the unmodified PAXAFE schemas and stores.
+- **Nothing is silently dropped.** Schema violations answer `400`, and the body is kept in a quarantine that can be listed and replayed. A different payload for an already stored device and timestamp is kept as a `conflict` instead of overwriting.
+- **Idempotent twice.** The job ID is a hash of the body, and `(device, timestamp)` is unique in the database.
+- **Data quality over pass-through.** Temperature sentinels (`327.67`, `-32768`) become `null` with a flag. A reading stamped more than a day ahead of the server clock is rejected, so a device with a bad clock can't freeze its own device record.
+- **Matches the PAXAFE examples exactly.** The Tive schema's example becomes the PAXAFE sensor and location examples field for field (tested), including `street: null`: the address is split from Tive's one-line text into locality, state, ZIP and country, and `full_address` keeps the original.
+
+**Not built, on purpose:** forwarding the PAXAFE documents to a downstream system (they are stored and served instead), tenant-scoped keys, partitioning, metrics, and alerting on excursions. [Scaling and next steps](#scaling-and-next-steps) covers how each would fit.
 
 ```
 Tive ──POST /api/webhook/tive──▶ api ──BullMQ job──▶ Valkey ──▶ worker ──▶ PostgreSQL
@@ -22,16 +46,16 @@ For single-service hosting, `WORKER_IN_PROCESS=true` runs the worker inside the 
 
 ## Setup
 
-Requirements: Docker with Compose, and Node 26 for native runs and tests.
+**Use Docker.** Docker with Compose is the only requirement for running the stack and the tests. The code targets Node 26, which most machines don't have yet, and the containers bring their own. A native Node install is optional (see below).
 
 ```sh
-cp .env.example .env      # then fill in TIVE_API_KEY, POSTGRES_PASSWORD, VALKEY_PASSWORD, QUEUE_UI_PASSWORD
+cp .env.example .env      # then fill in TIVE_API_KEY, ADDITIONAL_API_KEYS, POSTGRES_PASSWORD, VALKEY_PASSWORD, QUEUE_UI_PASSWORD
 docker compose up --build
 ```
 
 Compose starts PostgreSQL 18 with PostGIS (built from `docker/postgres/Dockerfile`), Valkey 8.1, the one-shot `migrate` service, the API on `http://localhost:3000` and the worker (which waits for `migrate` to finish). Every process checks its configuration at startup and exits naming any missing or invalid variable; blank secrets are refused. Interactive API docs are at `http://localhost:3000/docs`.
 
-Native runs read `.env` through `--env-file-if-exists`; variables already set in the environment win:
+Native runs need Node 26. They read `.env` through `--env-file-if-exists`, and variables already set in the environment win:
 
 ```sh
 npm ci
@@ -57,28 +81,31 @@ All variables are listed in `.env.example`. Each process requires only its own:
 
 ### API keys
 
-`TIVE_API_KEY` is the key Tive sends; it is labeled `tive`. `ADDITIONAL_API_KEYS` adds more as `label=key` pairs, comma-separated (`sender=...,ops=...`). Each key gets its own rate-limit bucket and its label appears in the request logs, so the mock sender or an operator can't spend Tive's bucket and their traffic is told apart. Rotating a key means adding the new one under another label, moving the client over, then removing the old one; rotating `TIVE_API_KEY` itself means changing it, restarting the API and updating the key on Tive's side at the same time.
+`TIVE_API_KEY` is the key Tive sends; it is labeled `tive` and can only post to the webhook. The inspection and quarantine routes answer it with 403 `forbidden`, so a leaked Tive key can't read the stored data or replay payloads. `ADDITIONAL_API_KEYS` adds more as `label=key` pairs, comma-separated (`sender=...,ops=...`); these can post, read and replay. The mock sender needs one of them. Each key gets its own rate-limit bucket and its label appears in the request logs, so the mock sender or an operator can't spend Tive's bucket and their traffic is told apart. Rotating a key means adding the new one under another label, moving the client over, then removing the old one; rotating `TIVE_API_KEY` itself means changing it, restarting the API and updating the key on Tive's side at the same time.
 
 ## Migrations
 
-The schema lives in `src/db/schema.ts`; migrations are generated at development time and committed in `drizzle/` (the image copies the folder, so production needs no `drizzle-kit`):
+The schema lives in `src/db/schema.ts`. Migrations are generated at development time and committed in `drizzle/`; the image copies the folder, so production needs no `drizzle-kit`:
 
 ```sh
 npm run db:generate -- --name <change>   # after editing src/db/schema.ts
 npm run migrate                          # applies pending migrations (compose runs this as the migrate service)
 ```
 
-The `devices_readings` migration runs `CREATE EXTENSION IF NOT EXISTS postgis`, so the production database needs the PostGIS extension available (RDS, Render, Neon and Supabase offer it), and the migration role must be allowed to create it (a superuser, the database owner on Render and Neon, or `rds_superuser` on RDS). Without it the migration fails and rolls back, leaving the old tables untouched. Compose's database image includes PostGIS; an existing local stack needs the image rebuilt before PostgreSQL is started again:
-
-```sh
-docker compose build postgres && docker compose up -d postgres
-```
-
-That migration also drops `paxafe_sensors` and `paxafe_locations` after copying them, so it can't be undone by deploying the old code: take a database backup first, stop the old worker, run `migrate`, then start the new API and worker.
-
-The `review_fixes` migration adds the `quarantined_payloads` table and the reading columns `account_id`, `shipment_id`, `probe_temperature` and `quality_flags`; it backfills `account_id` and `shipment_id` from each stored Tive payload. It turns `location_accuracy` and `battery_level` into integers, rounding stored values half away from zero, and rounds the same two fields inside stored `paxafe_location` documents so they keep passing the PAXAFE schema. Readings stored before it keep their other values and documents as they were (unrounded, address as `full_address` only).
+The schema is a single `0000_init` migration. It starts with `CREATE EXTENSION IF NOT EXISTS postgis`, so the database needs PostGIS available (RDS, Render, Neon and Supabase offer it), and the migration role must be allowed to create the extension: a superuser, the database owner on Render and Neon, or `rds_superuser` on RDS. Compose's database image includes PostGIS.
 
 ## Tests
+
+With Docker only, the tests run in a Node 26 container on the compose network. The anonymous `/app/node_modules` volume keeps the container's Linux packages out of your checkout:
+
+```sh
+docker compose up -d postgres valkey
+docker run --rm -v "$PWD":/app -v /app/node_modules -w /app node:26-slim sh -c 'npm ci && npm run test:unit'
+docker run --rm -v "$PWD":/app -v /app/node_modules -w /app --network iot-api_default \
+  -e POSTGRES_HOST=postgres -e VALKEY_URL=redis://valkey:6379 node:26-slim sh -c 'npm ci && npm run test:integration'
+```
+
+With Node 26 installed:
 
 ```sh
 npm run test:unit                        # no services needed
@@ -116,13 +143,13 @@ Every `/api` route takes the `x-api-key` header. The full contract, with request
 | 503 | `{ "error": "service_unavailable" }` | Valkey unreachable, full or too slow |
 | 500 | `{ "error": "internal_error" }` | Unexpected error |
 
-Schema violations: anything the Tive schema refuses, plus an array body, missing or empty `DeviceId`/`DeviceName`, a `DeviceName` over 255 characters, `EntryTimeEpoch` below 1e12 (seconds instead of milliseconds), missing or out-of-range coordinates, numbers sent as strings, and fractional, negative or above-2147483647 `WifiAccessPointUsedCount` (the `integer` column's range).
+Schema violations: anything the Tive schema refuses, plus an array body, missing or empty `DeviceId`/`DeviceName`, a `DeviceName` over 255 characters, `EntryTimeEpoch` below 1e12 (seconds instead of milliseconds) or more than 24 hours ahead of the server clock, missing or out-of-range coordinates, numbers sent as strings, and fractional, negative or above-2147483647 `WifiAccessPointUsedCount` (the `integer` column's range).
 
 Checks run in this order, all before the body is read: API key, rate limit, 401 for a bad key, 415 for a non-JSON media type. An unauthenticated request therefore gets 401 (or 429) rather than 400 or 415, never reaches the quarantine, and an oversized non-JSON body gets 415 rather than 413. Every response carries an `x-request-id` header matching the request ID in the logs.
 
 ### Inspecting results
 
-The webhook answers before the worker runs, so these read-only endpoints show over HTTP that a reading was transformed, stored and deduplicated. They spend the caller's key's rate-limit bucket.
+The webhook answers before the worker runs, so these read-only endpoints show over HTTP that a reading was transformed, stored and deduplicated. They need a key from `ADDITIONAL_API_KEYS` (the Tive key gets 403) and spend that key's rate-limit bucket.
 
 | Route | 200 body |
 |---|---|
@@ -135,11 +162,11 @@ The webhook answers before the worker runs, so these read-only endpoints show ov
 A reading holds its columns (including `probe_temperature`, `account_id`, `shipment_id` and `quality_flags`), `location` as GeoJSON from `ST_AsGeoJSON` (`null` without a fix), its `device` (`uuid`, `imei`, `name`, `provider`, `type`, `first_seen_at`, `last_seen_at`) and its `payloads` (`tive_payload`, `paxafe_sensor`, `paxafe_location`). A malformed job ID, UUID, IMEI or `limit` is 400 `validation_failed`, an unknown one 404 `{ "error": "not_found" }`, and an unreachable Valkey (jobs) or PostgreSQL (readings) 503. A failed job reports only the worker's own reason codes; anything else is `persist_failed`.
 
 ```sh
-curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/jobs/tive-<64 hex>
-curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/readings?limit=5'
-curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/readings/<uuid>
-curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/devices/863257063350583/readings?limit=10'
-curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/shipments/CL-13686%2FPHARMA-SHIP%2FCOLD-LOGISTICS/readings'
+curl -s -H "x-api-key: $OPS_KEY" http://localhost:3000/api/jobs/tive-<64 hex>
+curl -s -H "x-api-key: $OPS_KEY" 'http://localhost:3000/api/readings?limit=5'
+curl -s -H "x-api-key: $OPS_KEY" http://localhost:3000/api/readings/<uuid>
+curl -s -H "x-api-key: $OPS_KEY" 'http://localhost:3000/api/devices/863257063350583/readings?limit=10'
+curl -s -H "x-api-key: $OPS_KEY" 'http://localhost:3000/api/shipments/CL-13686%2FPHARMA-SHIP%2FCOLD-LOGISTICS/readings'
 ```
 
 ### Quarantine
@@ -172,7 +199,7 @@ With `QUEUE_UI_ENABLED=true` (the default in `.env.example` and compose) the que
 
 ## Transformation
 
-`src/transform/tive-to-paxafe.ts` is a pure function from one Tive payload to the two PAXAFE documents plus what the reading keeps beyond them. The Tive schema's own example maps exactly to the PAXAFE schemas' examples (tested), except that `street` is filled where the example leaves it null.
+`src/transform/tive-to-paxafe.ts` is a pure function from one Tive payload to the two PAXAFE documents plus what the reading keeps beyond them. The Tive schema's own example maps exactly to the PAXAFE schemas' examples (tested).
 
 | PAXAFE field | From Tive | Rule |
 |---|---|---|
@@ -187,7 +214,7 @@ With `QUEUE_UI_ENABLED=true` (the default in `.env.example` and compose) the que
 | `location_accuracy` | `Location.Accuracy.Meters`, else `Kilometers × 1000` | integer |
 | `location_accuracy_category` | the accuracy in meters | `High` ≤ 100 m, `Medium` ≤ 1000 m, `Low` above, `null` without one |
 | `location_source` | `Location.LocationMethod` | `gps`→`GPS`, `wifi`→`WiFi`, `cell`→`Cellular` (case and whitespace ignored), else `null` |
-| `address` | `Location.FormattedAddress` | split best-effort into `street`, `locality`, `state`, `postal_code`, `country`; `full_address` is always the original text; `null` without one |
+| `address` | `Location.FormattedAddress` | split best-effort into `locality`, `state`, `postal_code` and `country`; `street` is `null`, as in the PAXAFE example; `full_address` is always the original text; `null` without one |
 | `battery_level` | `Battery.Percentage` | integer, 0–100 |
 | `cellular_dbm` | `Cellular.Dbm` | 2 decimals |
 | `wifi_access_points` | `Location.WifiAccessPointUsedCount` | |
@@ -203,7 +230,7 @@ Beyond the PAXAFE documents the reading keeps `probe_temperature` (`ProbeTempera
 
 - **`devices`**: one row per tracker. `imei` (Tive `DeviceId`, PAXAFE `device_imei`) is unique. `name` (Tive `DeviceName`, PAXAFE `device_id`, at most 255 characters, checked by `ck_devices_name_length`), `provider` and `type` come from the newest reading: they change only when a reading's `timestamp` is strictly newer than `last_seen_at`, so a late or duplicate delivery never overwrites them. `first_seen_at` and `last_seen_at` are the earliest and latest reading's `timestamp`.
 - **`readings`**: one row per Tive payload, referencing its device. It holds the sensor values (`temperature`, `probe_temperature`, `humidity`, `light_level`, `accelerometer_*`), the location (`latitude`, `longitude`, `location_accuracy`, `location_accuracy_category`, `location_source`, `full_address`), the device status (`battery_level`, `cellular_dbm`, `wifi_access_points`), the context (`account_id`, `shipment_id`) and `quality_flags` (`text[]`). `location` is a PostGIS `geography(Point, 4326)` generated from `longitude` and `latitude` (null when either is), with the GiST index `ix_readings_location` for radius queries such as `ST_DWithin(location, ST_MakePoint(lon, lat)::geography, metres)`. `(device_id, timestamp)` is unique (idempotency) and also serves per-device time series; the partial indexes `ix_readings_shipment_ts` and `ix_readings_account_ts` serve per-shipment and per-account time series.
-- **`reading_payloads`**: one row per reading, written in the same transaction: `tive_payload` (the Tive body as accepted, unrounded; `null` for readings migrated from the old tables), and `paxafe_sensor` and `paxafe_location` (the two PAXAFE documents as validated). It is kept apart from `readings` so the time-series rows stay narrow and the JSON can be purged or archived on its own.
+- **`reading_payloads`**: one row per reading, written in the same transaction: `tive_payload` (the Tive body as accepted, unrounded), and `paxafe_sensor` and `paxafe_location` (the two PAXAFE documents as validated). It is kept apart from `readings` so the time-series rows stay narrow and the JSON can be purged or archived on its own.
 - **`quarantined_payloads`**: one row per distinct rejected body and stage (`uq_quarantined_payloads_stage_body` on `stage` and the body's SHA-256): `reason`, the `body` as `jsonb` (U+0000, which PostgreSQL can't store, replaced by U+FFFD), `device_imei` and `entry_time_epoch` when the body has usable ones, `receive_count`, `first_received_at` / `last_received_at`, and `replayed_at` / `replay_job_id` once replayed.
 
 In every table:
@@ -231,8 +258,11 @@ In every table:
 `render.yaml` is a Render Blueprint for the whole system on free plans: the API (Docker), the sender (Docker, from the iot-sender repo), Render Key Value (Valkey-compatible, private network only, `noeviction`) and Render Postgres 18 (PostGIS is available there).
 
 1. In Render, **New → Blueprint** and pick this repository.
-2. When prompted, set `ADDITIONAL_API_KEYS` on `iot-api` to `sender=<a long random key>`, the same key as `TIVE_API_KEY` on `iot-sender`, and `API_URL` on `iot-sender` to the API's `https://…onrender.com` URL.
-3. Apply. `TIVE_API_KEY` is generated; read it from the `iot-api` environment tab to hand to Tive (or a reviewer).
+2. When prompted, set:
+   - `ADDITIONAL_API_KEYS` on `iot-api` to `sender=<long random key>,reviewer=<long random key>`
+   - `API_KEY` on `iot-sender` to the same sender key
+   - `API_URL` on `iot-sender` to the API's `https://…onrender.com` URL
+3. Apply. `TIVE_API_KEY` on `iot-api` is generated for Tive, which can only post. Hand reviewers the `reviewer` key, and the sender's generated `SENDER_PASSWORD` from the `iot-sender` environment tab.
 
 The free web plan has no background workers, so the API runs with `WORKER_IN_PROCESS=true` (the worker keeps its own pool and Valkey connection inside the same process) and `MIGRATE_ON_START=true`. Free services sleep after 15 minutes idle, so the first request after that takes about a minute, and queued jobs wait until the service wakes. On a paid plan, split the worker into its own service running `node dist/worker.js`, run `node dist/db/migrate.js` as the pre-deploy command, and drop both flags.
 
@@ -251,8 +281,9 @@ Any host that runs a container works the same way: the image's default command i
 - The provided schemas are committed verbatim in `schemas/` and the samples in `tests/fixtures/`. On top of the Tive schema the API also requires an object body, non-empty string `DeviceId` and `DeviceName`, `EntryTimeEpoch` in milliseconds (≥ 1e12, safe integer), and `Location` with in-range coordinates.
 - The PAXAFE schemas are applied unmodified. The only loosening of the Tive schema is a fractional `Battery.Percentage`, accepted and rounded.
 - A seconds-valued `EntryTimeEpoch` and numbers sent as strings are rejected with 400 and quarantined, not converted.
+- A reading stamped more than 24 hours ahead of the server clock is a device clock fault, rejected with 400 and quarantined. Kept, it would move the device's `last_seen_at` into the future, and no later reading could update the device's details. Replay accepts it once the clock catches up.
 - The accuracy categories (`High` ≤ 100 m, `Medium` ≤ 1000 m, `Low` above) are mine; the PAXAFE schema names the values but not the thresholds. They put the example's 23 m Wi-Fi fix in `High`, as its example does.
-- The address split is best-effort for "street, locality, ST ZIP, country" and "locality, country" forms; `full_address` always carries the original.
+- The address split is best-effort for "…, locality, ST ZIP, country" and "locality, country" forms. `street` is left `null` as in the PAXAFE example, because Tive's leading parts may be a street, a suite or a site name; `full_address` always carries the original.
 - `ProbeTemperature` has no PAXAFE field, so it is stored on the reading rather than replacing `temperature`.
 - Only `application/json` is accepted; `application/*+json` variants are refused with 415.
 - The provided sample file deliberately contains invalid payloads (out-of-range coordinates, numbers sent as strings, missing `DeviceId`, a seconds-valued epoch); those are rejected with 400 and quarantined, and its sentinel probe readings are stored as `null` with a flag.

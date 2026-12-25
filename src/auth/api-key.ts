@@ -9,6 +9,9 @@ declare module 'fastify' {
   }
 }
 
+/** The key Tive sends: it may deliver readings but not read or replay what is stored. */
+export const TIVE_KEY_LABEL = 'tive';
+
 export interface ApiKey {
   label: string;
   key: string;
@@ -36,4 +39,8 @@ export function createMarkApiKey(apiKeys: readonly ApiKey[]): onRequestAsyncHook
 
 export async function requireApiKey(request: FastifyRequest, reply: FastifyReply) {
   if (!request.authenticated) return reply.status(401).send({ error: 'unauthorized' });
+}
+
+export async function requireReadAccess(request: FastifyRequest, reply: FastifyReply) {
+  if (request.apiKeyLabel === TIVE_KEY_LABEL) return reply.status(403).send({ error: 'forbidden' });
 }

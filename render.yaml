@@ -20,7 +20,8 @@ services:
         value: "1"
       - key: TIVE_API_KEY
         generateValue: true
-      # Set to sender=<key> and give the same key to the iot-sender service.
+      # Set to sender=<key>,reviewer=<key>; give the sender key to the iot-sender service. The Tive key can only
+      # post readings, so the sender and reviewers need one of these to read results.
       - key: ADDITIONAL_API_KEYS
         sync: false
       - key: POSTGRES_HOST
@@ -72,8 +73,11 @@ services:
       - key: API_URL
         sync: false
       # The key from iot-api's ADDITIONAL_API_KEYS (sender=<key>)
-      - key: TIVE_API_KEY
+      - key: API_KEY
         sync: false
+      # The shared password the browser asks for; read it from this service's environment tab.
+      - key: SENDER_PASSWORD
+        generateValue: true
       - key: REQUEST_TIMEOUT_MS
         value: 10000
 

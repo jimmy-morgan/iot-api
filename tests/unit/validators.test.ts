@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { toPaxafe } from '../../src/transform/tive-to-paxafe.js';
 import { validateLocation, validateSensor } from '../../src/validation/paxafe.js';
-import { validateTive } from '../../src/validation/tive.js';
+import { createTiveValidator, MAX_FUTURE_SKEW_MS, validateTive } from '../../src/validation/tive.js';
 import { sample } from '../fixtures/sample-expectations.js';
 
 const schemaBytes = (file: string) => readFileSync(new URL(`../../schemas/${file}`, import.meta.url));
@@ -11,6 +11,30 @@ const schemaBytes = (file: string) => readFileSync(new URL(`../../schemas/${file
 function valid(): Record<string, unknown> & { Location: Record<string, unknown> } {
   return sample('Standard Temperature Shipment') as never;
 }
+
+describe('Tive clock check', () => {
+  const now = 1_800_000_000_000;
+  const check = createTiveValidator(() => now);
+
+  it('accepts a reading up to a day ahead of the server clock', () => {
+    expect(check({ ...valid(), EntryTimeEpoch: now + MAX_FUTURE_SKEW_MS })).toBe(true);
+    expect(check.errors).toBeNull();
+  });
+
+  it('rejects a reading more than a day ahead, naming the field', () => {
+    expect(check({ ...valid(), EntryTimeEpoch: now + MAX_FUTURE_SKEW_MS + 1 })).toBe(false);
+    expect(check.errors?.[0]).toMatchObject({
+      instancePath: '/EntryTimeEpoch',
+      message: 'must not be more than 24 hours ahead of the server clock',
+    });
+  });
+
+  it('reports schema errors before the clock check', () => {
+    expect(check({ ...valid(), EntryTimeEpoch: 1739561246 })).toBe(false);
+    expect(check.errors?.[0]?.instancePath).toBe('/EntryTimeEpoch');
+    expect(check.errors?.[0]?.keyword).toBe('minimum');
+  });
+});
 
 describe('Tive validator', () => {
   it('accepts a valid sample', () => {
