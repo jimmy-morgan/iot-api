@@ -56,7 +56,7 @@ services:
         value: 5
       - key: MIGRATE_ON_START
         value: "true"
-      # Read-only queue dashboard at /admin/queues; the password is in this service's environment tab.
+      # Read-only queue dashboard at /admin/queues: user admin, with the sender's password.
       - key: QUEUE_UI_ENABLED
         value: "true"
       - key: QUEUE_UI_READ_ONLY
@@ -64,7 +64,7 @@ services:
       - key: QUEUE_UI_USER
         value: admin
       - key: QUEUE_UI_PASSWORD
-        generateValue: true
+        fromService: { type: web, name: iot-sender, envVarKey: SENDER_PASSWORD }
       - key: DOCS_ENABLED
         value: "true"
 
