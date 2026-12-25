@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fastifyHelmet from '@fastify/helmet';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Redis } from 'ioredis';
-import { apiKeysOf, type ApiConfig } from './config/env.js';
+import type { ApiConfig } from './config/env.js';
 import { createDb, type Db } from './db/client.js';
 import { errorHandler } from './lib/errors.js';
 import { loggerOptions } from './lib/logger.js';
@@ -88,7 +88,6 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
   app.setErrorHandler(errorHandler);
   app.decorateRequest('authenticated', false);
   app.decorateRequest('apiKeyDigest', null);
-  app.decorateRequest('apiKeyLabel', null);
 
   await app.register(fastifyHelmet);
   if (config.DOCS_ENABLED) await registerDocs(app);
@@ -109,15 +108,14 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
     });
   }
   await app.register(healthRoutes, { readinessClient, timeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS });
-  const apiKeys = apiKeysOf(config);
   await app.register(webhookRoutes, {
-    apiKeys,
+    apiKey: config.TIVE_API_KEY,
     queue,
     quarantineQueue,
     enqueueTimeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS,
   });
   await app.register(inspectRoutes, {
-    apiKeys,
+    apiKey: config.TIVE_API_KEY,
     queue,
     db,
     valkeyTimeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS,

@@ -20,10 +20,6 @@ services:
         value: "1"
       - key: TIVE_API_KEY
         generateValue: true
-      # Set to sender=<key>,reviewer=<key>; give the sender key to the iot-sender service. The Tive key can only
-      # post readings, so the sender and reviewers need one of these to read results.
-      - key: ADDITIONAL_API_KEYS
-        sync: false
       - key: POSTGRES_HOST
         fromDatabase: { name: iot-postgres, property: host }
       - key: POSTGRES_PORT
@@ -79,9 +75,8 @@ services:
       # The iot-api service's public URL, e.g. https://iot-api-xxxx.onrender.com
       - key: API_URL
         sync: false
-      # The key from iot-api's ADDITIONAL_API_KEYS (sender=<key>)
       - key: API_KEY
-        sync: false
+        fromService: { type: web, name: iot-api, envVarKey: TIVE_API_KEY }
       # The shared password the browser asks for; read it from this service's environment tab.
       - key: SENDER_PASSWORD
         generateValue: true

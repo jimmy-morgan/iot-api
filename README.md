@@ -8,13 +8,13 @@ Receives Tive webhook payloads, queues them, transforms them to the PAXAFE senso
 
 - **API:** https://iot-api-aqqt.onrender.com (OpenAPI docs and a try-it console at [`/docs`](https://iot-api-aqqt.onrender.com/docs))
 - **Sender:** https://iot-sender.onrender.com ([iot-sender](https://github.com/jimmy-morgan/iot-sender)); the browser asks for a shared password, sent with the API key
-- **API key:** `reviewer` key sent separately. It can post readings and read every inspection route. Tive's own key can only post.
+- **API key:** sent separately. The one `TIVE_API_KEY` posts readings and reads every inspection route.
 - Free Render services sleep after 15 minutes idle. Open `<API>/health` first and allow about a minute for it to wake.
 
 From a clone of this repo:
 
 ```sh
-API=https://iot-api-aqqt.onrender.com KEY=<reviewer key>
+API=https://iot-api-aqqt.onrender.com KEY=<api key>
 curl -s -X POST "$API/api/webhook/tive" -H "x-api-key: $KEY" -H 'content-type: application/json' \
   --data "$(jq '.payloads[0].payload' tests/fixtures/sample-tive-payloads.json)"      # 202 { job_id }
 curl -s -H "x-api-key: $KEY" "$API/api/jobs/<job_id>"                                  # outcome: stored
@@ -29,7 +29,7 @@ curl -s -H "x-api-key: $KEY" "$API/api/readings?limit=1" | jq '.readings[0].payl
 - **Data quality over pass-through.** Temperature sentinels (`327.67`, `-32768`) become `null` with a flag. A reading stamped more than a day ahead of the server clock is rejected, so a device with a bad clock can't freeze its own device record.
 - **Matches the PAXAFE examples exactly.** The Tive schema's example becomes the PAXAFE sensor and location examples field for field (tested), including `street: null`: the address is split from Tive's one-line text into locality, state, ZIP and country, and `full_address` keeps the original.
 
-**Not built, on purpose:** forwarding the PAXAFE documents to a downstream system (they are stored and served instead), tenant-scoped keys, partitioning, metrics, and alerting on excursions. [Scaling and next steps](#scaling-and-next-steps) covers how each would fit.
+**Not built, on purpose:** forwarding the PAXAFE documents to a downstream system (they are stored and served instead), separate or scoped keys (one test key does everything), partitioning, metrics, and alerting on excursions. [Scaling and next steps](#scaling-and-next-steps) covers how each would fit.
 
 ```
 Tive ──POST /api/webhook/tive──▶ api ──BullMQ job──▶ Valkey ──▶ worker ──▶ PostgreSQL
@@ -49,7 +49,7 @@ For single-service hosting, `WORKER_IN_PROCESS=true` runs the worker inside the 
 **Use Docker.** Docker with Compose is the only requirement for running the stack and the tests. The code targets Node 26, which most machines don't have yet, and the containers bring their own. A native Node install is optional (see below).
 
 ```sh
-cp .env.example .env      # then fill in TIVE_API_KEY, ADDITIONAL_API_KEYS, POSTGRES_PASSWORD, VALKEY_PASSWORD, QUEUE_UI_PASSWORD
+cp .env.example .env      # then fill in TIVE_API_KEY, POSTGRES_PASSWORD, VALKEY_PASSWORD, QUEUE_UI_PASSWORD
 docker compose up --build
 ```
 
@@ -73,7 +73,7 @@ All variables are listed in `.env.example`. Each process requires only its own:
 
 | Process | Variables |
 |---|---|
-| API | `HOST`, `PORT`, `TRUST_PROXY`, `TIVE_API_KEY`, `ADDITIONAL_API_KEYS`, `VALKEY_*`, `POSTGRES_*`, `DATABASE_POOL_MAX`, `RATE_LIMIT_*`, `JOB_ATTEMPTS`, `JOB_BACKOFF_MS`, `QUEUE_UI_*`, `WORKER_IN_PROCESS`, `WORKER_CONCURRENCY` (when in-process), `MIGRATE_ON_START`, `DOCS_ENABLED` |
+| API | `HOST`, `PORT`, `TRUST_PROXY`, `TIVE_API_KEY`, `VALKEY_*`, `POSTGRES_*`, `DATABASE_POOL_MAX`, `RATE_LIMIT_*`, `JOB_ATTEMPTS`, `JOB_BACKOFF_MS`, `QUEUE_UI_*`, `WORKER_IN_PROCESS`, `WORKER_CONCURRENCY` (when in-process), `MIGRATE_ON_START`, `DOCS_ENABLED` |
 | worker | `VALKEY_URL`, `VALKEY_PASSWORD`, `VALKEY_CONNECT_TIMEOUT_MS`, `POSTGRES_*`, `DATABASE_POOL_MAX`, `WORKER_CONCURRENCY` |
 | migrate | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSL` |
 
@@ -81,7 +81,7 @@ All variables are listed in `.env.example`. Each process requires only its own:
 
 ### API keys
 
-`TIVE_API_KEY` is the key Tive sends; it is labeled `tive` and can only post to the webhook. The inspection and quarantine routes answer it with 403 `forbidden`, so a leaked Tive key can't read the stored data or replay payloads. `ADDITIONAL_API_KEYS` adds more as `label=key` pairs, comma-separated (`sender=...,ops=...`); these can post, read and replay. The mock sender needs one of them. Each key gets its own rate-limit bucket and its label appears in the request logs, so the mock sender or an operator can't spend Tive's bucket and their traffic is told apart. Rotating a key means adding the new one under another label, moving the client over, then removing the old one; rotating `TIVE_API_KEY` itself means changing it, restarting the API and updating the key on Tive's side at the same time.
+One key, `TIVE_API_KEY`, sent in the `x-api-key` header, authorizes every route: the webhook, the inspection routes and quarantine replay. The mock sender uses the same key. Rotating it means changing it, restarting the API and updating it on Tive's side and in the sender at the same time. In production, Tive's key would be limited to posting, with separate keys for operators and per-tenant keys for reads; the take-home asks for one test key, so this deployment keeps one.
 
 ## Migrations
 
@@ -149,7 +149,7 @@ Checks run in this order, all before the body is read: API key, rate limit, 401 
 
 ### Inspecting results
 
-The webhook answers before the worker runs, so these read-only endpoints show over HTTP that a reading was transformed, stored and deduplicated. They need a key from `ADDITIONAL_API_KEYS` (the Tive key gets 403) and spend that key's rate-limit bucket.
+The webhook answers before the worker runs, so these read-only endpoints show over HTTP that a reading was transformed, stored and deduplicated. They take the same `TIVE_API_KEY` and share its rate-limit bucket.
 
 | Route | 200 body |
 |---|---|
@@ -162,11 +162,11 @@ The webhook answers before the worker runs, so these read-only endpoints show ov
 A reading holds its columns (including `probe_temperature`, `account_id`, `shipment_id` and `quality_flags`), `location` as GeoJSON from `ST_AsGeoJSON` (`null` without a fix), its `device` (`uuid`, `imei`, `name`, `provider`, `type`, `first_seen_at`, `last_seen_at`) and its `payloads` (`tive_payload`, `paxafe_sensor`, `paxafe_location`). A malformed job ID, UUID, IMEI or `limit` is 400 `validation_failed`, an unknown one 404 `{ "error": "not_found" }`, and an unreachable Valkey (jobs) or PostgreSQL (readings) 503. A failed job reports only the worker's own reason codes; anything else is `persist_failed`.
 
 ```sh
-curl -s -H "x-api-key: $OPS_KEY" http://localhost:3000/api/jobs/tive-<64 hex>
-curl -s -H "x-api-key: $OPS_KEY" 'http://localhost:3000/api/readings?limit=5'
-curl -s -H "x-api-key: $OPS_KEY" http://localhost:3000/api/readings/<uuid>
-curl -s -H "x-api-key: $OPS_KEY" 'http://localhost:3000/api/devices/863257063350583/readings?limit=10'
-curl -s -H "x-api-key: $OPS_KEY" 'http://localhost:3000/api/shipments/CL-13686%2FPHARMA-SHIP%2FCOLD-LOGISTICS/readings'
+curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/jobs/tive-<64 hex>
+curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/readings?limit=5'
+curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/readings/<uuid>
+curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/devices/863257063350583/readings?limit=10'
+curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/shipments/CL-13686%2FPHARMA-SHIP%2FCOLD-LOGISTICS/readings'
 ```
 
 ### Quarantine
@@ -248,9 +248,9 @@ In every table:
 - **Precision follows the PAXAFE contract.** The PAXAFE schemas state the precision of each field and type `location_accuracy` and `battery_level` as integers, so the documents sent downstream are rounded to match and validated against the unmodified schemas. The raw Tive body keeps the full values. The one loosening is inbound: a fractional `Battery.Percentage`, which the Tive schema types as an integer, is accepted and rounded rather than rejecting the whole reading with its temperature.
 - **Retries.** Database errors are retried with exponential backoff. Mapping or PAXAFE validation failures and `uuid` collisions on `devices` or `readings` are unrecoverable and go straight to the failed list (kept 7 days, up to 5000); the first two are also quarantined. If the quarantine write itself fails, the job is retried rather than failed, so the payload isn't lost.
 - **Worker watchdog.** Every 5 s the worker process checks PostgreSQL and Valkey; while either is down it pauses its two workers (readings and quarantine), so an outage leaves jobs waiting in their queues instead of spending their retries. The pause is local to the process (`worker.pause(true)`), not a queue-wide flag, which would need the Valkey that may be down.
-- **Authentication and rate limiting.** Keys are compared as SHA-256 digests with `crypto.timingSafeEqual`, every configured key on every request, so neither the content, the length nor which key matched leaks through timing. Rate limits are stored in Valkey and shared across API instances; each valid key gets its own bucket, while missing and wrong keys share the caller's IP bucket, so guessing keys can't spread across buckets. When Valkey is unreachable the limiter fails closed with 503. Behind a load balancer, set `TRUST_PROXY` to its hop count or CIDRs, not `true`: `true` takes the left-most `X-Forwarded-For` entry, which the client controls, so a key guesser could rotate it to dodge the IP bucket.
+- **Authentication and rate limiting.** The key is compared as a SHA-256 digest with `crypto.timingSafeEqual`, so neither its content nor its length leaks through timing. Rate limits are stored in Valkey and shared across API instances; the valid key has its own bucket, while missing and wrong keys share the caller's IP bucket, so guessing keys can't spread across buckets. When Valkey is unreachable the limiter fails closed with 503. Behind a load balancer, set `TRUST_PROXY` to its hop count or CIDRs, not `true`: `true` takes the left-most `X-Forwarded-For` entry, which the client controls, so a key guesser could rotate it to dodge the IP bucket.
 - **Valkey durability.** Valkey runs with AOF `appendfsync everysec`, so a Valkey crash can lose up to about 1 second of already-acknowledged jobs; Tive's redeliveries are deduplicated safely. `maxmemory-policy noeviction` makes a full Valkey refuse writes (503) rather than silently drop queued jobs.
-- **Logs.** Structured JSON from Pino with request IDs and the key's label; the `x-api-key` and `authorization` headers are redacted and payloads are never logged.
+- **Logs.** Structured JSON from Pino with request IDs; the `x-api-key` and `authorization` headers are redacted and payloads are never logged.
 - **Stack.** Fastify 5, PostgreSQL 18 (native `uuidv7()`, transactional DDL for migrations) with PostGIS, Drizzle ORM (typed schema with SQL migrations that run without the CLI in production), BullMQ on Valkey 8.1 (the open-source Redis fork, backing both the queues and the shared rate limiter), Ajv against the provided JSON Schemas, and Node 26.
 
 ## Deployment
@@ -258,11 +258,8 @@ In every table:
 `render.yaml` is a Render Blueprint for the whole system on free plans: the API (Docker), the sender (Docker, from the iot-sender repo), Render Key Value (Valkey-compatible, private network only, `noeviction`) and Render Postgres 18 (PostGIS is available there).
 
 1. In Render, **New → Blueprint** and pick this repository.
-2. When prompted, set:
-   - `ADDITIONAL_API_KEYS` on `iot-api` to `sender=<long random key>,reviewer=<long random key>`
-   - `API_KEY` on `iot-sender` to the same sender key
-   - `API_URL` on `iot-sender` to the API's `https://…onrender.com` URL
-3. Apply. `TIVE_API_KEY` on `iot-api` is generated for Tive, which can only post. Hand reviewers the `reviewer` key, and the sender's generated `SENDER_PASSWORD` from the `iot-sender` environment tab.
+2. When prompted, set `API_URL` on `iot-sender` to the API's `https://…onrender.com` URL.
+3. Apply. `TIVE_API_KEY` on `iot-api` is generated, and the sender gets the same value as its `API_KEY`. Hand reviewers that key, and the sender's generated `SENDER_PASSWORD` from the `iot-sender` environment tab.
 
 The free web plan has no background workers, so the API runs with `WORKER_IN_PROCESS=true` (the worker keeps its own pool and Valkey connection inside the same process) and `MIGRATE_ON_START=true`. Free services sleep after 15 minutes idle, so the first request after that takes about a minute, and queued jobs wait until the service wakes. On a paid plan, split the worker into its own service running `node dist/worker.js`, run `node dist/db/migrate.js` as the pre-deploy command, and drop both flags.
 
@@ -274,7 +271,7 @@ Any host that runs a container works the same way: the image's default command i
 - **Retention.** `readings` grows linearly with devices × reporting rate. The next step is range-partitioning by `timestamp` (monthly), or TimescaleDB, so old partitions can be detached, archived and dropped; `reading_payloads` can be purged sooner, since every value it holds is also in `readings` or reproducible from `tive_payload`.
 - **Tenancy.** `account_id` is stored and indexed. Mapping each API key to an account (and checking that a payload's `AccountId` matches its key) would make the inspection endpoints tenant-scoped.
 - **Alerting.** Temperature excursions belong downstream of storage: a consumer of committed readings (an outbox table or logical replication) comparing each reading with the shipment's range, skipping readings flagged as sentinels.
-- **Observability.** The logs carry request IDs, job IDs and key labels; the natural additions are metrics (queue depth, job latency, quarantine rate by stage and reason) and alerting on a rising quarantine rate, which is the earliest sign that a device or Tive changed format.
+- **Observability.** The logs carry request IDs and job IDs; the natural additions are metrics (queue depth, job latency, quarantine rate by stage and reason) and alerting on a rising quarantine rate, which is the earliest sign that a device or Tive changed format.
 
 ## Assumptions
 

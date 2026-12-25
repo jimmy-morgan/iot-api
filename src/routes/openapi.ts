@@ -5,7 +5,6 @@ export const SECURITY = [{ apiKey: [] }];
 const ERROR_CODES: Record<number, string> = {
   400: 'validation_failed',
   401: 'unauthorized',
-  403: 'forbidden',
   404: 'not_found',
   409: 'not_replayable',
   413: 'payload_too_large',

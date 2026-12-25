@@ -7,7 +7,6 @@ import { testDbEnv } from './global-setup.js';
 
 export const API_KEY = 'integration-test-key';
 /** Inspection and replay refuse the Tive key, so tests read with this one. */
-export const OPS_API_KEY = 'integration-ops-key';
 export const QUEUE_UI_USER = 'admin';
 export const QUEUE_UI_PASSWORD = 'integration-test-password';
 
@@ -18,7 +17,6 @@ export function testApiConfig(overrides: Record<string, string> = {}) {
     PORT: '3000',
     LOG_LEVEL: 'silent',
     TIVE_API_KEY: API_KEY,
-    ADDITIONAL_API_KEYS: `ops=${OPS_API_KEY}`,
     VALKEY_CONNECT_TIMEOUT_MS: '2000',
     VALKEY_COMMAND_TIMEOUT_MS: '1000',
     RATE_LIMIT_MAX: '1000',

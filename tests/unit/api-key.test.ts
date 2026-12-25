@@ -12,34 +12,22 @@ describe('digestEquals', () => {
   });
 });
 
-const KEYS = [
-  { label: 'tive', key: 'expected-key' },
-  { label: 'sender', key: 'sender-key' },
-];
+const KEY = 'expected-key';
 
 describe('markApiKey', () => {
   async function mark(headers: Record<string, string | string[]>) {
     const app = Fastify();
     app.decorateRequest('authenticated', false);
     app.decorateRequest('apiKeyDigest', null);
-    app.decorateRequest('apiKeyLabel', null);
-    app.get('/', { onRequest: createMarkApiKey(KEYS) }, async (request) => ({
+    app.get('/', { onRequest: createMarkApiKey(KEY) }, async (request) => ({
       authenticated: request.authenticated,
       digest: request.apiKeyDigest?.toString('hex') ?? null,
-      label: request.apiKeyLabel,
     }));
     return (await app.inject({ method: 'GET', url: '/', headers })).json();
   }
 
-  it.each([
-    ['expected-key', 'tive'],
-    ['sender-key', 'sender'],
-  ])('authenticates %s and names it %s', async (key, label) => {
-    expect(await mark({ 'x-api-key': key })).toEqual({
-      authenticated: true,
-      digest: sha256(key).toString('hex'),
-      label,
-    });
+  it('authenticates the configured key', async () => {
+    expect(await mark({ 'x-api-key': KEY })).toEqual({ authenticated: true, digest: sha256(KEY).toString('hex') });
   });
 
   it.each([
@@ -50,7 +38,7 @@ describe('markApiKey', () => {
   });
 
   it('marks a missing header unauthenticated with no digest', async () => {
-    expect(await mark({})).toEqual({ authenticated: false, digest: null, label: null });
+    expect(await mark({})).toEqual({ authenticated: false, digest: null });
   });
 
   it('never authenticates a repeated header', async () => {
@@ -59,8 +47,8 @@ describe('markApiKey', () => {
 
   it('marks an array-valued header unauthenticated with no digest', async () => {
     const request = { headers: { 'x-api-key': ['expected-key'] } } as unknown as FastifyRequest;
-    await createMarkApiKey(KEYS).call({} as FastifyInstance, request, {} as FastifyReply);
-    expect(request).toMatchObject({ authenticated: false, apiKeyDigest: null, apiKeyLabel: null });
+    await createMarkApiKey(KEY).call({} as FastifyInstance, request, {} as FastifyReply);
+    expect(request).toMatchObject({ authenticated: false, apiKeyDigest: null });
   });
 });
 
@@ -69,13 +57,12 @@ describe('webhookRateLimitHook', () => {
     const app = Fastify();
     app.decorateRequest('authenticated', false);
     app.decorateRequest('apiKeyDigest', null);
-    app.decorateRequest('apiKeyLabel', null);
     app.decorate('rateLimit', () => async (_request: unknown, reply: { status(code: number): { send(body: unknown): void } }) => {
       reply.status(429).send({ error: 'rate_limited', retry_after_seconds: 1 });
       return undefined;
     });
     const requireKey = vi.fn(requireApiKey);
-    app.get('/', { onRequest: [createMarkApiKey([{ label: 'tive', key: 'k' }]), webhookRateLimitHook(app), requireKey] }, async () => 'ok');
+    app.get('/', { onRequest: [createMarkApiKey('k'), webhookRateLimitHook(app), requireKey] }, async () => 'ok');
 
     const response = await app.inject({ method: 'GET', url: '/' });
     expect(response.statusCode).toBe(429);

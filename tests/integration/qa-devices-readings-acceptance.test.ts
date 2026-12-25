@@ -12,7 +12,7 @@ import { validateLocation, validateSensor } from '../../src/validation/paxafe.js
 import { createProcessor } from '../../src/worker/processor.js';
 import { uniquePayload } from '../fixtures/duplicates.js';
 import { testDbEnv } from './global-setup.js';
-import { API_KEY, buildTestApp, OPS_API_KEY, jsonHeaders, testApiConfig, type TestApp } from './helpers.js';
+import { API_KEY, buildTestApp, jsonHeaders, testApiConfig, type TestApp } from './helpers.js';
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -37,7 +37,7 @@ async function rowsFor(imei: string) {
 let testApp: TestApp;
 let workerConnection: Redis;
 
-const get = (url: string, headers: Record<string, string> = { 'x-api-key': OPS_API_KEY }) =>
+const get = (url: string, headers: Record<string, string> = { 'x-api-key': API_KEY }) =>
   testApp.app.inject({ method: 'GET', url, headers });
 
 const postWebhook = (payload: TivePayload) =>

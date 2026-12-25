@@ -12,7 +12,7 @@ import { startWorkers } from '../../src/worker/run.js';
 import { uniquePayload } from '../fixtures/duplicates.js';
 import { sample } from '../fixtures/sample-expectations.js';
 import { testDbEnv } from './global-setup.js';
-import { buildTestApp, OPS_API_KEY, jsonHeaders, testApiConfig, type TestApp } from './helpers.js';
+import { API_KEY, buildTestApp, jsonHeaders, testApiConfig, type TestApp } from './helpers.js';
 
 const { db, pool } = createDb({ ...loadMigrateConfig(testDbEnv()), DATABASE_POOL_MAX: 4 }, { warn: () => {} });
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -23,11 +23,11 @@ let testApp: TestApp;
 let workerConnection: Redis;
 let workers: { stop(): Promise<void> };
 
-const get = (url: string) => testApp.app.inject({ method: 'GET', url, headers: { 'x-api-key': OPS_API_KEY } });
+const get = (url: string) => testApp.app.inject({ method: 'GET', url, headers: { 'x-api-key': API_KEY } });
 const postWebhook = (payload: unknown) =>
   testApp.app.inject({ method: 'POST', url: '/api/webhook/tive', headers: jsonHeaders(), payload: JSON.stringify(payload) });
 const replay = (uuid: string) =>
-  testApp.app.inject({ method: 'POST', url: `/api/quarantine/${uuid}/replay`, headers: { 'x-api-key': OPS_API_KEY } });
+  testApp.app.inject({ method: 'POST', url: `/api/quarantine/${uuid}/replay`, headers: { 'x-api-key': API_KEY } });
 
 async function rowFor(imei: string) {
   const [row] = await db.select().from(quarantinedPayloads).where(eq(quarantinedPayloads.deviceImei, imei));

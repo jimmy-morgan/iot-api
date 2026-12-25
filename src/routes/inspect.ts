@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { createMarkApiKey, requireApiKey, requireReadAccess, type ApiKey } from '../auth/api-key.js';
+import { createMarkApiKey, requireApiKey } from '../auth/api-key.js';
 import type { Db } from '../db/client.js';
 import {
   findQuarantined,
@@ -24,7 +24,7 @@ import { checkTive } from '../validation/tive.js';
 import { errorSchemas, SECURITY } from './openapi.js';
 
 export interface InspectOptions {
-  apiKeys: readonly ApiKey[];
+  apiKey: string;
   queue: TiveQueue;
   db: Db;
   valkeyTimeoutMs: number;
@@ -145,7 +145,7 @@ function serializeQuarantine(row: QuarantineView) {
 
 export async function inspectRoutes(fastify: FastifyInstance, options: InspectOptions): Promise<void> {
   const { db, queue } = options;
-  const onRequest = [createMarkApiKey(options.apiKeys), webhookRateLimitHook(fastify), requireApiKey, requireReadAccess];
+  const onRequest = [createMarkApiKey(options.apiKey), webhookRateLimitHook(fastify), requireApiKey];
   const common = (tag: string, summary: string) => ({ tags: [tag], summary, security: SECURITY });
 
   fastify.get<{ Params: { job_id: string } }>(
@@ -159,7 +159,7 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
           required: ['job_id'],
           properties: { job_id: { type: 'string', pattern: '^tive-[0-9a-f]{64}$' } },
         },
-        response: { 200: jobStatusSchema, ...errorSchemas(400, 401, 403, 404, 429, 503) },
+        response: { 200: jobStatusSchema, ...errorSchemas(400, 401, 404, 429, 503) },
       },
     },
     async (request, reply) => {
@@ -175,7 +175,7 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
       schema: {
         ...common('readings', 'Most recently stored readings'),
         querystring: limitQuery,
-        response: { 200: readingListSchema, ...errorSchemas(400, 401, 403, 429, 503) },
+        response: { 200: readingListSchema, ...errorSchemas(400, 401, 429, 503) },
       },
     },
     async (request) => ({ readings: await findReadings(db, { limit: request.query.limit }) }),
@@ -188,7 +188,7 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
       schema: {
         ...common('readings', 'One reading with its device and payloads'),
         params: uuidParams,
-        response: { 200: readingSchema, ...errorSchemas(400, 401, 403, 404, 429, 503) },
+        response: { 200: readingSchema, ...errorSchemas(400, 401, 404, 429, 503) },
       },
     },
     async (request, reply) => (await findReadingByUuid(db, request.params.uuid)) ?? reply.status(404).send(NOT_FOUND),
@@ -202,7 +202,7 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
         ...common('readings', "One device's readings, newest first"),
         params: { type: 'object', required: ['imei'], properties: { imei: { type: 'string', pattern: '^[0-9]{15}$' } } },
         querystring: limitQuery,
-        response: { 200: readingListSchema, ...errorSchemas(400, 401, 403, 404, 429, 503) },
+        response: { 200: readingListSchema, ...errorSchemas(400, 401, 404, 429, 503) },
       },
     },
     async (request, reply) => {
@@ -224,7 +224,7 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
           properties: { shipment_id: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[^\\u0000]*$' } },
         },
         querystring: limitQuery,
-        response: { 200: readingListSchema, ...errorSchemas(400, 401, 403, 429, 503) },
+        response: { 200: readingListSchema, ...errorSchemas(400, 401, 429, 503) },
       },
     },
     async (request) => ({
@@ -241,7 +241,7 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
         querystring: limitQuery,
         response: {
           200: { type: 'object', properties: { quarantined: { type: 'array', items: quarantineSchema } } },
-          ...errorSchemas(400, 401, 403, 429, 503),
+          ...errorSchemas(400, 401, 429, 503),
         },
       },
     },
@@ -255,7 +255,7 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
       schema: {
         ...common('quarantine', 'One rejected payload'),
         params: uuidParams,
-        response: { 200: quarantineSchema, ...errorSchemas(400, 401, 403, 404, 429, 503) },
+        response: { 200: quarantineSchema, ...errorSchemas(400, 401, 404, 429, 503) },
       },
     },
     async (request, reply) => {
@@ -280,7 +280,7 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
             required: ['status', 'job_id'],
             properties: { status: { type: 'string' }, job_id: { type: 'string' } },
           },
-          ...errorSchemas(400, 401, 403, 404, 409, 429, 503),
+          ...errorSchemas(400, 401, 404, 409, 429, 503),
         },
       },
     },

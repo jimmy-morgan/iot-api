@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { createMarkApiKey, requireApiKey, type ApiKey } from '../auth/api-key.js';
+import { createMarkApiKey, requireApiKey } from '../auth/api-key.js';
 import { webhookRateLimitHook } from '../plugins/rate-limit.js';
 import { enqueueTivePayload } from '../queue/enqueue.js';
 import { enqueueQuarantine, type QuarantineQueue } from '../queue/quarantine-queue.js';
@@ -9,7 +9,7 @@ import { checkTive, tiveDocSchema } from '../validation/tive.js';
 import { errorSchemas, SECURITY } from './openapi.js';
 
 export interface WebhookOptions {
-  apiKeys: readonly ApiKey[];
+  apiKey: string;
   queue: TiveQueue;
   quarantineQueue: QuarantineQueue;
   enqueueTimeoutMs: number;
@@ -28,7 +28,7 @@ export async function webhookRoutes(fastify: FastifyInstance, options: WebhookOp
     {
       // Every check runs before the body is parsed, so an unauthenticated malformed body gets 401, not 400.
       onRequest: [
-        createMarkApiKey(options.apiKeys),
+        createMarkApiKey(options.apiKey),
         webhookRateLimitHook(fastify),
         requireApiKey,
         requireJsonContentType,
@@ -63,20 +63,19 @@ export async function webhookRoutes(fastify: FastifyInstance, options: WebhookOp
       validatorCompiler: () => checkTive,
     },
     async (request, reply) => {
-      const log = request.log.child({ api_key: request.apiKeyLabel });
       if (request.validationError) {
         const reason = request.validationError.message;
         const quarantined = await enqueueQuarantine(
           options.quarantineQueue,
           { stage: 'validation', reason, body: request.body },
           options.enqueueTimeoutMs,
-          log,
+          request.log,
         );
-        log.info({ reason, quarantined }, 'tive payload rejected');
+        request.log.info({ reason, quarantined }, 'tive payload rejected');
         return reply.status(400).send({ error: 'validation_failed', message: reason, quarantined });
       }
       const jobId = await enqueueTivePayload(options.queue, request.body, options.enqueueTimeoutMs);
-      log.info({ job_id: jobId }, 'tive payload accepted');
+      request.log.info({ job_id: jobId }, 'tive payload accepted');
       return reply.status(202).send({ status: 'accepted', job_id: jobId });
     },
   );

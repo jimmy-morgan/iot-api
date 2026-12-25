@@ -29,7 +29,6 @@ jobs:
           cp .env.example .env
           sed -i \
             -e 's/^TIVE_API_KEY=.*/TIVE_API_KEY=ci-key/' \
-            -e 's/^ADDITIONAL_API_KEYS=.*/ADDITIONAL_API_KEYS=ops=ci-ops-key/' \
             -e 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-password/' \
             -e 's/^VALKEY_PASSWORD=.*/VALKEY_PASSWORD=ci-password/' \
             -e 's/^QUEUE_UI_PASSWORD=.*/QUEUE_UI_PASSWORD=ci-password/' \
@@ -46,7 +45,7 @@ jobs:
             --data "$(jq '.payloads[0].payload' tests/fixtures/sample-tive-payloads.json)" \
             http://localhost:3000/api/webhook/tive | jq -r .job_id)
           for _ in $(seq 1 20); do
-            outcome=$(curl -fsS -H 'x-api-key: ci-ops-key' "http://localhost:3000/api/jobs/$job" | jq -r .outcome)
+            outcome=$(curl -fsS -H 'x-api-key: ci-key' "http://localhost:3000/api/jobs/$job" | jq -r .outcome)
             [ "$outcome" = stored ] && exit 0
             sleep 0.5
           done
