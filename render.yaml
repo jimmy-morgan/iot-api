@@ -14,8 +14,10 @@ services:
         value: 0.0.0.0
       - key: PORT
         value: 3000
+      # One hop: request.ip is the address Render's proxy appended, not a client-supplied X-Forwarded-For.
+      # Confirm on the deployed service that sending your own X-Forwarded-For doesn't change it.
       - key: TRUST_PROXY
-        value: "true"
+        value: "1"
       - key: TIVE_API_KEY
         generateValue: true
       # Set to sender=<key> and give the same key to the iot-sender service.
@@ -89,3 +91,5 @@ databases:
     postgresMajorVersion: "18"
     databaseName: iot
     user: iot
+    # Private network only.
+    ipAllowList: []

@@ -6,7 +6,7 @@ import type { Db } from '../db/client.js';
 import { recordQuarantine, type QuarantineInput } from '../db/quarantine.js';
 import { QUARANTINE_QUEUE } from '../queue/quarantine-queue.js';
 import { TIVE_QUEUE } from '../queue/tive-queue.js';
-import { createProcessor, logJobFailure } from './processor.js';
+import { createProcessor, jobFailureFields, logJobFailure } from './processor.js';
 import { createDependencyCheck, startWatchdog, type PausableWorker } from './watchdog.js';
 
 const WATCHDOG_CHECK_TIMEOUT_MS = 2000;
@@ -53,7 +53,7 @@ export function startWorkers({
     { connection, concurrency },
   );
   quarantineWorker.on('failed', (job, err) =>
-    logger.warn({ job_id: job?.id, err: { message: err.message } }, 'quarantine job failed'),
+    logger.warn({ job_id: job?.id, err: jobFailureFields(err) }, 'quarantine job failed'),
   );
 
   for (const worker of [readingWorker, quarantineWorker]) {
