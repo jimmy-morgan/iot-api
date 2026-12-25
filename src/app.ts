@@ -2,13 +2,15 @@ import { randomUUID } from 'node:crypto';
 import fastifyHelmet from '@fastify/helmet';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Redis } from 'ioredis';
-import type { ApiConfig } from './config/env.js';
+import { apiKeysOf, type ApiConfig } from './config/env.js';
 import { createDb, type Db } from './db/client.js';
 import { errorHandler } from './lib/errors.js';
 import { loggerOptions } from './lib/logger.js';
 import { closeValkeyClient, createValkeyClient } from './lib/valkey.js';
+import { registerDocs } from './plugins/docs.js';
 import { QUEUE_UI_PATH, queueUi } from './plugins/queue-ui.js';
 import { registerRateLimit } from './plugins/rate-limit.js';
+import { createQuarantineQueue, QUARANTINE_QUEUE, type QuarantineQueue } from './queue/quarantine-queue.js';
 import { createQueue, jobOptions, TIVE_QUEUE, type TiveQueue } from './queue/tive-queue.js';
 import { healthRoutes } from './routes/health.js';
 import { inspectRoutes } from './routes/inspect.js';
@@ -22,8 +24,10 @@ export interface AppDeps {
   queueConnection?: Redis;
   readinessClient?: Redis;
   queue?: TiveQueue;
+  quarantineQueue?: QuarantineQueue;
   db?: Db;
   queueName?: string;
+  quarantineQueueName?: string;
   rateLimitNameSpace?: string;
 }
 
@@ -32,6 +36,7 @@ export interface AppClients {
   queueConnection: Redis;
   readinessClient: Redis;
   queue: TiveQueue;
+  quarantineQueue: QuarantineQueue;
   db: Db;
 }
 
@@ -59,13 +64,21 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
   const readinessClient = deps.readinessClient ?? createValkeyClient(config, 'queue', app.log);
   const queue =
     deps.queue ?? createQueue(queueConnection, app.log, jobOptions(config), deps.queueName ?? TIVE_QUEUE);
+  const quarantineQueue =
+    deps.quarantineQueue ??
+    createQuarantineQueue(
+      queueConnection,
+      app.log,
+      jobOptions(config),
+      deps.quarantineQueueName ?? QUARANTINE_QUEUE,
+    );
   // Only a pool created here is ended here; an injected Db belongs to the caller.
   const created = deps.db ? undefined : createDb(config, app.log);
   const db = deps.db ?? created!.db;
-  app.decorate('clients', { rateLimitClient, queueConnection, readinessClient, queue, db });
+  app.decorate('clients', { rateLimitClient, queueConnection, readinessClient, queue, quarantineQueue, db });
 
   app.addHook('onClose', async () => {
-    await queue.close();
+    await Promise.all([queue.close(), quarantineQueue.close()]);
     await Promise.all([rateLimitClient, queueConnection, readinessClient].map(closeValkeyClient));
     await created?.pool.end();
   });
@@ -75,8 +88,10 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
   app.setErrorHandler(errorHandler);
   app.decorateRequest('authenticated', false);
   app.decorateRequest('apiKeyDigest', null);
+  app.decorateRequest('apiKeyLabel', null);
 
   await app.register(fastifyHelmet);
+  if (config.DOCS_ENABLED) await registerDocs(app);
   await registerRateLimit(app, {
     redis: rateLimitClient,
     nameSpace: deps.rateLimitNameSpace ?? 'iot-api-rl:',
@@ -93,13 +108,15 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
     });
   }
   await app.register(healthRoutes, { readinessClient, timeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS });
+  const apiKeys = apiKeysOf(config);
   await app.register(webhookRoutes, {
-    apiKey: config.TIVE_API_KEY,
+    apiKeys,
     queue,
+    quarantineQueue,
     enqueueTimeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS,
   });
   await app.register(inspectRoutes, {
-    apiKey: config.TIVE_API_KEY,
+    apiKeys,
     queue,
     db,
     valkeyTimeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS,

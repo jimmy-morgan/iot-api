@@ -1,12 +1,15 @@
 import { desc, eq, sql, type SQL } from 'drizzle-orm';
-import { isPostgresUnavailable, ServiceUnavailableError } from '../lib/errors.js';
 import type { Db } from './client.js';
+import { query } from './query.js';
 import { devices, readingPayloads, readings } from './schema.js';
 
 const readingFields = {
   uuid: readings.uuid,
   timestamp: readings.timestamp,
+  account_id: readings.accountId,
+  shipment_id: readings.shipmentId,
   temperature: readings.temperature,
+  probe_temperature: readings.probeTemperature,
   humidity: readings.humidity,
   light_level: readings.lightLevel,
   accelerometer_x: readings.accelerometerX,
@@ -22,6 +25,7 @@ const readingFields = {
   battery_level: readings.batteryLevel,
   cellular_dbm: readings.cellularDbm,
   wifi_access_points: readings.wifiAccessPoints,
+  quality_flags: readings.qualityFlags,
   location: sql<{ type: 'Point'; coordinates: [number, number] } | null>`ST_AsGeoJSON(${readings.location})::jsonb`,
   device: {
     uuid: devices.uuid,
@@ -39,14 +43,6 @@ const readingFields = {
   },
 };
 
-async function query<T>(run: () => PromiseLike<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (err) {
-    if (isPostgresUnavailable(err)) throw new ServiceUnavailableError({ cause: err });
-    throw err;
-  }
-}
 
 function selectReadings(db: Db, where: SQL | undefined, orderBy: SQL, limit: number) {
   return db
@@ -79,4 +75,9 @@ export async function findDeviceByImei(db: Db, imei: string): Promise<{ id: numb
 /** One device's readings, newest timestamp first. */
 export function findDeviceReadings(db: Db, deviceId: number, limit: number): Promise<ReadingView[]> {
   return query(() => selectReadings(db, eq(readings.deviceId, deviceId), desc(readings.timestamp), limit));
+}
+
+/** One shipment's readings across devices, newest timestamp first. */
+export function findShipmentReadings(db: Db, shipmentId: string, limit: number): Promise<ReadingView[]> {
+  return query(() => selectReadings(db, eq(readings.shipmentId, shipmentId), desc(readings.timestamp), limit));
 }

@@ -1,10 +1,16 @@
 type Nullable<T> = T | null | undefined;
 
+type TemperatureReading = Nullable<{ Celsius?: Nullable<number>; Fahrenheit?: Nullable<number> }>;
+
 export interface TivePayload {
   DeviceId: string;
   DeviceName: string;
   EntryTimeEpoch: number;
-  Temperature?: Nullable<{ Celsius?: Nullable<number> }>;
+  AccountId?: number;
+  ShipmentId?: Nullable<string>;
+  Shipment?: Nullable<{ Id?: Nullable<string> }>;
+  Temperature?: TemperatureReading;
+  ProbeTemperature?: TemperatureReading;
   Humidity?: Nullable<{ Percentage?: Nullable<number> }>;
   Light?: Nullable<{ Lux?: Nullable<number> }>;
   Accelerometer?: Nullable<{ G?: Nullable<number>; X?: Nullable<number>; Y?: Nullable<number>; Z?: Nullable<number> }>;
@@ -15,7 +21,7 @@ export interface TivePayload {
     Longitude: number;
     FormattedAddress?: Nullable<string>;
     LocationMethod?: unknown;
-    Accuracy?: Nullable<{ Meters?: Nullable<number> }>;
+    Accuracy?: Nullable<{ Meters?: Nullable<number>; Kilometers?: Nullable<number> }>;
     WifiAccessPointUsedCount?: Nullable<number>;
   };
 }
@@ -38,18 +44,48 @@ export interface PaxafeSensor extends PaxafeBase {
     z: number | null;
     magnitude: number | null;
   } | null;
+  tilt: null;
+  box_open: null;
 }
 
 export type LocationSource = 'GPS' | 'WiFi' | 'Cellular';
 
+export type AccuracyCategory = 'High' | 'Medium' | 'Low';
+
+export interface PaxafeAddress {
+  street: string | null;
+  locality: string | null;
+  state: string | null;
+  country: string | null;
+  postal_code: string | null;
+  full_address: string;
+}
+
 export interface PaxafeLocation extends PaxafeBase {
   latitude: number;
   longitude: number;
+  altitude: null;
   location_accuracy: number | null;
-  location_accuracy_category: null;
+  location_accuracy_category: AccuracyCategory | null;
   location_source: LocationSource | null;
-  address: { full_address: string | null };
+  address: PaxafeAddress | null;
   battery_level: number | null;
   cellular_dbm: number | null;
+  cellular_network_type: null;
+  cellular_operator: null;
   wifi_access_points: number | null;
+}
+
+export type QualityFlag =
+  | 'temperature_sentinel'
+  | 'temperature_from_fahrenheit'
+  | 'probe_temperature_sentinel'
+  | 'probe_temperature_from_fahrenheit';
+
+/** What the reading keeps beyond the two PAXAFE documents. */
+export interface ReadingMetadata {
+  probe_temperature: number | null;
+  account_id: number | null;
+  shipment_id: string | null;
+  quality_flags: QualityFlag[];
 }

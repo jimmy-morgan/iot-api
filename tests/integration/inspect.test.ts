@@ -10,20 +10,20 @@ import type { TivePayload } from '../../src/transform/types.js';
 import { createProcessor } from '../../src/worker/processor.js';
 import { uniquePayload } from '../fixtures/duplicates.js';
 import { testDbEnv } from './global-setup.js';
-import { API_KEY, buildTestApp, jsonHeaders, testApiConfig, type TestApp } from './helpers.js';
+import { API_KEY, buildTestApp, OPS_API_KEY, jsonHeaders, testApiConfig, type TestApp } from './helpers.js';
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const UNKNOWN_JOB_ID = `tive-${'0'.repeat(64)}`;
 const UNKNOWN_UUID = '019b4f2e-0000-7000-8000-000000000000';
 
 const { db, pool } = createDb({ ...loadMigrateConfig(testDbEnv()), DATABASE_POOL_MAX: 4 }, { warn: () => {} });
-const processor = createProcessor({ db, logger: { info: vi.fn(), error: vi.fn() } });
+const processor = createProcessor({ db, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } });
 const processPayload = (payload: TivePayload) => processor({ id: 'inspect-test', data: payload });
 
 let testApp: TestApp;
 let workerConnection: Redis;
 
-const get = (url: string, headers: Record<string, string> = { 'x-api-key': API_KEY }) =>
+const get = (url: string, headers: Record<string, string> = { 'x-api-key': OPS_API_KEY }) =>
   testApp.app.inject({ method: 'GET', url, headers });
 
 const post = (payload: TivePayload) =>
@@ -73,10 +73,21 @@ describe('inspection routes', () => {
     }
   });
 
+  it.each([
+    ['GET', '/api/readings'],
+    ['GET', `/api/jobs/tive-${'0'.repeat(64)}`],
+    ['GET', '/api/quarantine'],
+    ['POST', '/api/quarantine/00000000-0000-7000-8000-000000000000/replay'],
+  ] as const)('refuses the Tive key on %s %s with 403', async (method, url) => {
+    const response = await testApp.app.inject({ method, url, headers: { 'x-api-key': API_KEY } });
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toEqual({ error: 'forbidden' });
+  });
+
   it('shares the webhook rate limit and answers 429 with Retry-After', async () => {
     const limited = await buildTestApp({ RATE_LIMIT_MAX: '2' }, { db });
     try {
-      const inject = () => limited.app.inject({ method: 'GET', url: '/api/readings', headers: { 'x-api-key': API_KEY } });
+      const inject = () => limited.app.inject({ method: 'GET', url: '/api/readings', headers: { 'x-api-key': OPS_API_KEY } });
       expect((await inject()).statusCode).toBe(200);
       expect((await inject()).statusCode).toBe(200);
       const response = await inject();
@@ -109,7 +120,7 @@ describe('inspection routes', () => {
 
     it('reports duplicate, legacy and failed outcomes from the job', async () => {
       const outcomes: Record<string, () => unknown> = {
-        duplicate: () => ({ status: 'duplicate' }),
+        duplicate: () => ({ status: 'duplicate', reading_uuid: null }),
         legacy: () => ({ status: 'stored', sensor_uuid: UNKNOWN_UUID, location_uuid: UNKNOWN_UUID }),
         unrecoverable: () => {
           throw new UnrecoverableError('paxafe_validation_failed');
@@ -181,22 +192,26 @@ describe('inspection routes', () => {
       expect(response.json()).toEqual({
         uuid: result.reading_uuid,
         timestamp: payload.EntryTimeEpoch,
-        temperature: 10.078125,
-        humidity: 38.70000076293945,
+        account_id: 478,
+        shipment_id: 'CL-13686/PHARMA-SHIP/COLD-LOGISTICS',
+        temperature: 10.08,
+        probe_temperature: 9.94,
+        humidity: 38.7,
         light_level: 0,
-        accelerometer_x: -0.5625,
-        accelerometer_y: -0.4375,
-        accelerometer_z: 0.6875,
-        accelerometer_magnitude: 0.9901862198596787,
+        accelerometer_x: -0.563,
+        accelerometer_y: -0.438,
+        accelerometer_z: 0.688,
+        accelerometer_magnitude: 0.99,
         latitude: 40.810562,
         longitude: -73.879285,
         location_accuracy: 23,
-        location_accuracy_category: null,
+        location_accuracy_category: 'High',
         location_source: 'WiFi',
         full_address: '114 Hunts Point Market, Bronx, NY 10474, USA',
         battery_level: 65,
         cellular_dbm: -100,
         wifi_access_points: 5,
+        quality_flags: [],
         location: { type: 'Point', coordinates: [-73.879285, 40.810562] },
         device: {
           uuid: result.device_uuid,
@@ -267,7 +282,7 @@ describe('inspection routes', () => {
       const response = await unavailable.app.inject({
         method: 'GET',
         url: '/api/readings',
-        headers: { 'x-api-key': API_KEY },
+        headers: { 'x-api-key': OPS_API_KEY },
       });
       expect(response.statusCode).toBe(503);
       expect(response.json()).toEqual({ error: 'service_unavailable' });

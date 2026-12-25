@@ -7,7 +7,8 @@ export function uniquePayload(overrides: Partial<TivePayload> = {}): TivePayload
   return {
     ...sample('Standard Temperature Shipment'),
     DeviceId: String(10 ** 14 + randomInt(0, 2 ** 47)),
-    EntryTimeEpoch: 1_700_000_000_000 + randomInt(0, 2 ** 40),
+    // 2001 to 2018: random but always in the past, which the webhook's clock check requires.
+    EntryTimeEpoch: 1_000_000_000_000 + randomInt(0, 2 ** 39),
     ...overrides,
   };
 }

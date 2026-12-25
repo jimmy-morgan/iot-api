@@ -77,7 +77,7 @@ The sender is a server-rendered web form, not a CLI (U-1). The browser never tal
 
 ## Data model and migrations
 
-**Superseded by IOT-2** (`ops/2026-12-24-store-each-device-once-in-devices-and-ea.md`): `drizzle/0001_devices_readings.sql` copies these tables into `devices` (one row per tracker, unique `imei`), `readings` (one row per Tive payload, unique `(device_id, timestamp)`, with a generated PostGIS `location`) and `reading_payloads` (the Tive JSON in and the two PAXAFE JSON objects out, one row per reading), then drops them. The worker's duplicate constraint is now `uq_readings_device_ts`, and its unrecoverable ones are `uq_devices_uuid` and `uq_readings_uuid`. The tables below describe the initial build only.
+**Superseded by IOT-2** (`ops/2026-12-24-devices-and-readings.md`): `drizzle/0001_devices_readings.sql` copies these tables into `devices` (one row per tracker, unique `imei`), `readings` (one row per Tive payload, unique `(device_id, timestamp)`, with a generated PostGIS `location`) and `reading_payloads` (the Tive JSON in and the two PAXAFE JSON objects out, one row per reading), then drops them. The worker's duplicate constraint is now `uq_readings_device_ts`, and its unrecoverable ones are `uq_devices_uuid` and `uq_readings_uuid`. The tables below describe the initial build only.
 
 One migration, `drizzle/0000_init.sql`, creates both tables. It is additive and has nothing to drop.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadApiConfig, loadMigrateConfig, loadWorkerConfig } from '../../src/config/env.js';
+import { apiKeysOf, ConfigError, loadApiConfig, loadMigrateConfig, loadWorkerConfig } from '../../src/config/env.js';
 
 const valkey = {
   VALKEY_URL: 'redis://localhost:6379',
@@ -155,5 +155,55 @@ describe('loadMigrateConfig', () => {
   it('names its own missing variable', () => {
     const { POSTGRES_PASSWORD: _, ...withoutPassword } = postgres;
     expect(configErrorOf(() => loadMigrateConfig(withoutPassword)).variables).toEqual(['POSTGRES_PASSWORD']);
+  });
+});
+
+describe('deployment options', () => {
+  it('parses additional labeled API keys and lists every key with its label', () => {
+    const config = loadApiConfig({ ...api, ADDITIONAL_API_KEYS: 'sender=sender-secret, ops=ops-secret' });
+    expect(apiKeysOf(config)).toEqual([
+      { label: 'tive', key: 'tive-secret' },
+      { label: 'sender', key: 'sender-secret' },
+      { label: 'ops', key: 'ops-secret' },
+    ]);
+    expect(loadApiConfig(api).ADDITIONAL_API_KEYS).toEqual([]);
+  });
+
+  it.each([
+    ['a missing key', 'sender='],
+    ['a missing separator', 'sender'],
+    ['a repeated label', 'a=one,a=two'],
+    ['the reserved tive label', 'tive=other'],
+    ['an invalid label', 'Sender Key=one'],
+    ['the main key reused', 'sender=tive-secret'],
+  ])('refuses ADDITIONAL_API_KEYS with %s', (_name, value) => {
+    expect(configErrorOf(() => loadApiConfig({ ...api, ADDITIONAL_API_KEYS: value })).variables).toEqual([
+      'ADDITIONAL_API_KEYS',
+    ]);
+  });
+
+  it('requires WORKER_CONCURRENCY only when the worker runs in the API process', () => {
+    expect(loadApiConfig(api).WORKER_IN_PROCESS).toBe(false);
+    expect(configErrorOf(() => loadApiConfig({ ...api, WORKER_IN_PROCESS: 'true' })).variables).toEqual([
+      'WORKER_CONCURRENCY',
+    ]);
+    expect(loadApiConfig({ ...api, WORKER_IN_PROCESS: 'true', WORKER_CONCURRENCY: '2' })).toMatchObject({
+      WORKER_IN_PROCESS: true,
+      WORKER_CONCURRENCY: 2,
+    });
+  });
+
+  it('defaults docs on, migrate-on-start and Postgres TLS off', () => {
+    expect(loadApiConfig(api)).toMatchObject({ DOCS_ENABLED: true, MIGRATE_ON_START: false, POSTGRES_SSL: false });
+    expect(loadApiConfig({ ...api, DOCS_ENABLED: 'false', POSTGRES_SSL: 'true' })).toMatchObject({
+      DOCS_ENABLED: false,
+      POSTGRES_SSL: true,
+    });
+  });
+
+  it('accepts a Valkey without a password but still refuses a blank one', () => {
+    const { VALKEY_PASSWORD: _password, ...withoutPassword } = api;
+    expect(loadApiConfig(withoutPassword).VALKEY_PASSWORD).toBeUndefined();
+    expect(configErrorOf(() => loadApiConfig({ ...api, VALKEY_PASSWORD: '  ' })).variables).toEqual(['VALKEY_PASSWORD']);
   });
 });

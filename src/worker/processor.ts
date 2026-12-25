@@ -1,7 +1,8 @@
 import { UnrecoverableError, type Job } from 'bullmq';
 import type { Logger } from 'pino';
 import type { Db } from '../db/client.js';
-import { toDeviceAndReading, toPaxafe } from '../transform/tive-to-paxafe.js';
+import { recordQuarantine } from '../db/quarantine.js';
+import { toDeviceAndReading, toPaxafe, type TransformResult } from '../transform/tive-to-paxafe.js';
 import type { TivePayload } from '../transform/types.js';
 import { validateLocation, validateSensor } from '../validation/paxafe.js';
 import { persistReading, type PersistOverrides, type PersistResult } from './persist.js';
@@ -43,7 +44,7 @@ export function logJobFailure(logger: Pick<Logger, 'warn'>) {
 
 export interface ProcessorDeps {
   db: Db;
-  logger: Pick<Logger, 'info' | 'error'>;
+  logger: Pick<Logger, 'info' | 'warn' | 'error'>;
   persistOverrides?: PersistOverrides;
 }
 
@@ -51,32 +52,43 @@ export function createProcessor({ db, logger, persistOverrides }: ProcessorDeps)
   return async (job: Pick<Job<TivePayload>, 'id' | 'data'>): Promise<PersistResult> => {
     const context = { job_id: job.id, device_imei: job.data.DeviceId, timestamp: job.data.EntryTimeEpoch };
 
-    let dto: ReturnType<typeof toPaxafe>;
+    // A database error while quarantining propagates and is retried, so the payload is never dropped.
+    const reject = async (reason: string, detail: string): Promise<never> => {
+      await recordQuarantine(db, { stage: 'transform', reason: `${reason}: ${detail}`, body: job.data });
+      throw new UnrecoverableError(reason);
+    };
+
+    let dto: TransformResult;
     try {
       dto = toPaxafe(job.data);
     } catch (err) {
       logger.error({ ...context, err }, 'paxafe transform failed');
-      throw new UnrecoverableError('paxafe_transform_failed');
+      return reject('paxafe_transform_failed', err instanceof Error ? err.message : String(err));
     }
-    if (!validateSensor(dto.sensor) || !validateLocation(dto.location)) {
+    const valid = validateSensor(dto.sensor) && validateLocation(dto.location);
+    if (!valid) {
       const errors = validateSensor.errors ?? validateLocation.errors;
       logger.error({ ...context, errors }, 'paxafe validation failed');
-      throw new UnrecoverableError('paxafe_validation_failed');
+      const first = errors?.[0];
+      return reject('paxafe_validation_failed', first ? `${first.instancePath} ${first.message ?? ''}`.trim() : 'invalid');
     }
 
     try {
       const input = {
-        ...toDeviceAndReading(dto.sensor, dto.location),
+        ...toDeviceAndReading(dto),
         payloads: { tivePayload: job.data, paxafeSensor: dto.sensor, paxafeLocation: dto.location },
       };
       const result = await persistReading(db, input, persistOverrides);
       if (result.status === 'duplicate') logger.info(context, 'duplicate reading skipped');
+      if (result.status === 'conflict') {
+        logger.warn({ ...context, reading_uuid: result.reading_uuid }, 'conflicting reading quarantined');
+      }
       return result;
     } catch (err) {
       const outcome = classifyPersistError(err);
       if (outcome === 'duplicate') {
         logger.info(context, 'duplicate reading skipped');
-        return { status: 'duplicate' };
+        return { status: 'duplicate', reading_uuid: null };
       }
       if (outcome === 'unrecoverable') {
         const { constraint } = pgErrorOf(err);

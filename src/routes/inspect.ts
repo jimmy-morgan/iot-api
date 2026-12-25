@@ -1,13 +1,30 @@
 import type { FastifyInstance } from 'fastify';
-import { createMarkApiKey, requireApiKey } from '../auth/api-key.js';
+import { createMarkApiKey, requireApiKey, requireReadAccess, type ApiKey } from '../auth/api-key.js';
 import type { Db } from '../db/client.js';
-import { findDeviceByImei, findDeviceReadings, findReadingByUuid, findReadings } from '../db/readings.js';
+import {
+  findQuarantined,
+  findQuarantinedByUuid,
+  markReplayed,
+  updateQuarantineReason,
+  type QuarantineView,
+} from '../db/quarantine.js';
+import {
+  findDeviceByImei,
+  findDeviceReadings,
+  findReadingByUuid,
+  findReadings,
+  findShipmentReadings,
+} from '../db/readings.js';
 import { webhookRateLimitHook } from '../plugins/rate-limit.js';
+import { enqueueTivePayload } from '../queue/enqueue.js';
 import { getJobStatus } from '../queue/job-status.js';
 import type { TiveQueue } from '../queue/tive-queue.js';
+import type { TivePayload } from '../transform/types.js';
+import { checkTive } from '../validation/tive.js';
+import { errorSchemas, SECURITY } from './openapi.js';
 
 export interface InspectOptions {
-  apiKey: string;
+  apiKeys: readonly ApiKey[];
   queue: TiveQueue;
   db: Db;
   valkeyTimeoutMs: number;
@@ -31,7 +48,10 @@ const readingSchema = {
   properties: {
     uuid: { type: 'string' },
     timestamp: { type: 'integer' },
+    account_id: { type: ['integer', 'null'] },
+    shipment_id: nullableString,
     temperature: nullableNumber,
+    probe_temperature: nullableNumber,
     humidity: nullableNumber,
     light_level: nullableNumber,
     accelerometer_x: nullableNumber,
@@ -40,13 +60,14 @@ const readingSchema = {
     accelerometer_magnitude: nullableNumber,
     latitude: nullableNumber,
     longitude: nullableNumber,
-    location_accuracy: nullableNumber,
+    location_accuracy: { type: ['integer', 'null'] },
     location_accuracy_category: nullableString,
     location_source: nullableString,
     full_address: nullableString,
-    battery_level: nullableNumber,
+    battery_level: { type: ['integer', 'null'] },
     cellular_dbm: nullableNumber,
     wifi_access_points: { type: ['integer', 'null'] },
+    quality_flags: { type: 'array', items: { type: 'string' } },
     location: { ...freeObject, type: ['object', 'null'] },
     device: {
       type: 'object',
@@ -63,7 +84,7 @@ const readingSchema = {
     payloads: {
       type: ['object', 'null'],
       properties: {
-        tive_payload: { ...freeObject, type: ['object', 'null'] },
+        tive_payload: freeObject,
         paxafe_sensor: freeObject,
         paxafe_location: freeObject,
       },
@@ -86,23 +107,59 @@ const jobStatusSchema = {
   },
 };
 
+const nullableDate = { type: ['string', 'null'], format: 'date-time' };
+
+const quarantineSchema = {
+  type: 'object',
+  properties: {
+    uuid: { type: 'string' },
+    stage: { type: 'string', enum: ['validation', 'transform', 'conflict'] },
+    reason: { type: 'string' },
+    device_imei: nullableString,
+    entry_time_epoch: { type: ['integer', 'null'] },
+    receive_count: { type: 'integer' },
+    first_received_at: { type: 'string', format: 'date-time' },
+    last_received_at: { type: 'string', format: 'date-time' },
+    replayed_at: nullableDate,
+    replay_job_id: nullableString,
+    body: {},
+  },
+};
+
+const uuidParams = {
+  type: 'object',
+  required: ['uuid'],
+  properties: { uuid: { type: 'string', pattern: UUID_PATTERN } },
+} as const;
+
 const NOT_FOUND = { error: 'not_found' };
+
+function serializeQuarantine(row: QuarantineView) {
+  return {
+    ...row,
+    first_received_at: row.first_received_at.toISOString(),
+    last_received_at: row.last_received_at.toISOString(),
+    replayed_at: row.replayed_at?.toISOString() ?? null,
+  };
+}
 
 export async function inspectRoutes(fastify: FastifyInstance, options: InspectOptions): Promise<void> {
   const { db, queue } = options;
-  const onRequest = [createMarkApiKey(options.apiKey), webhookRateLimitHook(fastify), requireApiKey];
+  const onRequest = [createMarkApiKey(options.apiKeys), webhookRateLimitHook(fastify), requireApiKey, requireReadAccess];
+  const common = (tag: string, summary: string) => ({ tags: [tag], summary, security: SECURITY });
 
   fastify.get<{ Params: { job_id: string } }>(
     '/api/jobs/:job_id',
     {
       onRequest,
       schema: {
+        ...common('jobs', 'State and outcome of a webhook job'),
         params: {
           type: 'object',
           required: ['job_id'],
           properties: { job_id: { type: 'string', pattern: '^tive-[0-9a-f]{64}$' } },
         },
-        response: { 200: jobStatusSchema },
+        response: { 200: jobStatusSchema, ...errorSchemas(400, 401, 403, 404, 429, 503) },
       },
     },
     async (request, reply) => {
@@ -113,7 +170,14 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
 
   fastify.get<{ Querystring: { limit: number } }>(
     '/api/readings',
-    { onRequest, schema: { querystring: limitQuery, response: { 200: readingListSchema } } },
+    {
+      onRequest,
+      schema: {
+        ...common('readings', 'Most recently stored readings'),
+        querystring: limitQuery,
+        response: { 200: readingListSchema, ...errorSchemas(400, 401, 403, 429, 503) },
+      },
+    },
     async (request) => ({ readings: await findReadings(db, { limit: request.query.limit }) }),
   );
 
@@ -122,8 +186,9 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
     {
       onRequest,
       schema: {
-        params: { type: 'object', required: ['uuid'], properties: { uuid: { type: 'string', pattern: UUID_PATTERN } } },
-        response: { 200: readingSchema },
+        ...common('readings', 'One reading with its device and payloads'),
+        params: uuidParams,
+        response: { 200: readingSchema, ...errorSchemas(400, 401, 403, 404, 429, 503) },
       },
     },
     async (request, reply) => (await findReadingByUuid(db, request.params.uuid)) ?? reply.status(404).send(NOT_FOUND),
@@ -134,15 +199,104 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
     {
       onRequest,
       schema: {
+        ...common('readings', "One device's readings, newest first"),
         params: { type: 'object', required: ['imei'], properties: { imei: { type: 'string', pattern: '^[0-9]{15}$' } } },
         querystring: limitQuery,
-        response: { 200: readingListSchema },
+        response: { 200: readingListSchema, ...errorSchemas(400, 401, 403, 404, 429, 503) },
       },
     },
     async (request, reply) => {
       const device = await findDeviceByImei(db, request.params.imei);
       if (!device) return reply.status(404).send(NOT_FOUND);
       return { readings: await findDeviceReadings(db, device.id, request.query.limit) };
+    },
+  );
+
+  fastify.get<{ Params: { shipment_id: string }; Querystring: { limit: number } }>(
+    '/api/shipments/:shipment_id/readings',
+    {
+      onRequest,
+      schema: {
+        ...common('readings', "One shipment's readings across its devices, newest first"),
+        params: {
+          type: 'object',
+          required: ['shipment_id'],
+          properties: { shipment_id: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[^\\u0000]*$' } },
+        },
+        querystring: limitQuery,
+        response: { 200: readingListSchema, ...errorSchemas(400, 401, 403, 429, 503) },
+      },
+    },
+    async (request) => ({
+      readings: await findShipmentReadings(db, request.params.shipment_id, request.query.limit),
+    }),
+  );
+
+  fastify.get<{ Querystring: { limit: number } }>(
+    '/api/quarantine',
+    {
+      onRequest,
+      schema: {
+        ...common('quarantine', 'Rejected payloads, most recently received first'),
+        querystring: limitQuery,
+        response: {
+          200: { type: 'object', properties: { quarantined: { type: 'array', items: quarantineSchema } } },
+          ...errorSchemas(400, 401, 403, 429, 503),
+        },
+      },
+    },
+    async (request) => ({ quarantined: (await findQuarantined(db, request.query.limit)).map(serializeQuarantine) }),
+  );
+
+  fastify.get<{ Params: { uuid: string } }>(
+    '/api/quarantine/:uuid',
+    {
+      onRequest,
+      schema: {
+        ...common('quarantine', 'One rejected payload'),
+        params: uuidParams,
+        response: { 200: quarantineSchema, ...errorSchemas(400, 401, 403, 404, 429, 503) },
+      },
+    },
+    async (request, reply) => {
+      const row = await findQuarantinedByUuid(db, request.params.uuid);
+      return row ? serializeQuarantine(row) : reply.status(404).send(NOT_FOUND);
+    },
+  );
+
+  fastify.post<{ Params: { uuid: string } }>(
+    '/api/quarantine/:uuid/replay',
+    {
+      onRequest,
+      schema: {
+        ...common('quarantine', 'Validate a quarantined payload again and queue it if it now passes'),
+        description:
+          'For payloads rejected under rules that have since changed, or transform failures fixed by a deploy. ' +
+          'Conflicts are not replayable: the stored reading wins and the conflicting one stays for review.',
+        params: uuidParams,
+        response: {
+          202: {
+            type: 'object',
+            required: ['status', 'job_id'],
+            properties: { status: { type: 'string' }, job_id: { type: 'string' } },
+          },
+          ...errorSchemas(400, 401, 403, 404, 409, 429, 503),
+        },
+      },
+    },
+    async (request, reply) => {
+      const row = await findQuarantinedByUuid(db, request.params.uuid);
+      if (!row) return reply.status(404).send(NOT_FOUND);
+      if (row.stage === 'conflict') return reply.status(409).send({ error: 'not_replayable' });
+      if (!checkTive(row.body)) {
+        const first = checkTive.errors?.[0];
+        const message = first ? `${first.instancePath} ${first.message ?? ''}`.trim() : 'invalid';
+        await updateQuarantineReason(db, row.uuid, message);
+        return reply.status(400).send({ error: 'validation_failed', message });
+      }
+      const jobId = await enqueueTivePayload(queue, row.body as TivePayload, options.valkeyTimeoutMs);
+      await markReplayed(db, row.uuid, jobId);
+      return reply.status(202).send({ status: 'accepted', job_id: jobId });
     },
   );
 }

@@ -18,8 +18,9 @@ import {
 
 const URL = '/api/webhook/tive';
 
-const expectedJobId = (payload: Pick<TivePayload, 'DeviceId' | 'EntryTimeEpoch'>) =>
-  `tive-${createHash('sha256').update(`${payload.DeviceId}|${payload.EntryTimeEpoch}`).digest('hex')}`;
+const hex = (value: string) => createHash('sha256').update(value).digest('hex');
+const expectedJobId = (payload: TivePayload) =>
+  `tive-${hex(`${payload.DeviceId}|${payload.EntryTimeEpoch}|${hex(JSON.stringify(payload))}`)}`;
 
 const basic = (user: string, password: string) => `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`;
 

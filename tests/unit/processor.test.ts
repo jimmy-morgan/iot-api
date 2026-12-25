@@ -40,27 +40,67 @@ describe('classifyPersistError', () => {
 });
 
 describe('processor', () => {
-  const logger = { info: vi.fn(), error: vi.fn() };
-  const unusedDb = {
-    transaction: () => {
-      throw new Error('database must not be reached');
-    },
-  } as unknown as Db;
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
-  it('fails a job unrecoverably when the transform throws', async () => {
-    const process = createProcessor({ db: unusedDb, logger });
+  // Records quarantine inserts; a transaction (persisting a reading) must not be reached.
+  function quarantineDb(insertError?: Error) {
+    const rows: Record<string, unknown>[] = [];
+    const db = {
+      transaction: () => {
+        throw new Error('database must not be reached');
+      },
+      insert: () => ({
+        values: (row: Record<string, unknown>) => {
+          rows.push(row);
+          return {
+            onConflictDoUpdate: () => ({
+              returning: async () => {
+                if (insertError) throw insertError;
+                return [{ uuid: 'quarantine-uuid' }];
+              },
+            }),
+          };
+        },
+      }),
+    } as unknown as Db;
+    return { db, rows };
+  }
+
+  it('quarantines and fails a job unrecoverably when the transform throws', async () => {
+    const { db, rows } = quarantineDb();
+    const process = createProcessor({ db, logger });
     const withoutLocation = { ...uniquePayload(), Location: undefined } as unknown as TivePayload;
     const result = process({ id: 'job-1', data: withoutLocation });
     await expect(result).rejects.toBeInstanceOf(UnrecoverableError);
     await expect(result).rejects.toThrow('paxafe_transform_failed');
+    expect(rows).toEqual([
+      expect.objectContaining({ stage: 'transform', reason: expect.stringMatching(/^paxafe_transform_failed: /) }),
+    ]);
   });
 
-  it('fails a job unrecoverably when a DTO fails PAXAFE validation', async () => {
-    const process = createProcessor({ db: unusedDb, logger });
+  it('quarantines and fails a job unrecoverably when a document fails PAXAFE validation', async () => {
+    const { db, rows } = quarantineDb();
+    const process = createProcessor({ db, logger });
     const payload = uniquePayload({ Battery: { Percentage: 150 } });
     const result = process({ id: 'job-2', data: payload });
     await expect(result).rejects.toBeInstanceOf(UnrecoverableError);
     await expect(result).rejects.toThrow('paxafe_validation_failed');
+    expect(rows).toEqual([
+      expect.objectContaining({
+        stage: 'transform',
+        reason: 'paxafe_validation_failed: /battery_level must be <= 100',
+        deviceImei: payload.DeviceId,
+        body: payload,
+      }),
+    ]);
+  });
+
+  it('retries instead of failing when the quarantine itself cannot be written', async () => {
+    const { db } = quarantineDb(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+    const process = createProcessor({ db, logger });
+    const result = process({ id: 'job-4', data: uniquePayload({ Battery: { Percentage: 150 } }) });
+    await expect(result).rejects.toThrow('ECONNREFUSED');
+    await expect(result).rejects.not.toBeInstanceOf(UnrecoverableError);
   });
 
   it('classifies a persistence error after a successful transform', async () => {
@@ -70,7 +110,10 @@ describe('processor', () => {
       },
     } as unknown as Db;
     const process = createProcessor({ db: failingDb, logger });
-    await expect(process({ id: 'job-3', data: uniquePayload() })).resolves.toEqual({ status: 'duplicate' });
+    await expect(process({ id: 'job-3', data: uniquePayload() })).resolves.toEqual({
+      status: 'duplicate',
+      reading_uuid: null,
+    });
   });
 });
 

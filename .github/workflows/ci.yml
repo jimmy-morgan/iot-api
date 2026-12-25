@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run test:unit
+
+      # The same PostgreSQL + PostGIS image and Valkey settings as local development.
+      - name: Start PostgreSQL and Valkey
+        run: |
+          cp .env.example .env
+          sed -i \
+            -e 's/^TIVE_API_KEY=.*/TIVE_API_KEY=ci-key/' \
+            -e 's/^ADDITIONAL_API_KEYS=.*/ADDITIONAL_API_KEYS=ops=ci-ops-key/' \
+            -e 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-password/' \
+            -e 's/^VALKEY_PASSWORD=.*/VALKEY_PASSWORD=ci-password/' \
+            -e 's/^QUEUE_UI_PASSWORD=.*/QUEUE_UI_PASSWORD=ci-password/' \
+            .env
+          docker compose up -d --build --wait postgres valkey
+
+      - run: npm run test:integration
+
+      - name: Smoke-test the image end to end
+        run: |
+          docker compose up -d --build --wait api worker
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 http://localhost:3000/ready
+          job=$(curl -fsS -H 'x-api-key: ci-key' -H 'content-type: application/json' \
+            --data "$(jq '.payloads[0].payload' tests/fixtures/sample-tive-payloads.json)" \
+            http://localhost:3000/api/webhook/tive | jq -r .job_id)
+          for _ in $(seq 1 20); do
+            outcome=$(curl -fsS -H 'x-api-key: ci-ops-key' "http://localhost:3000/api/jobs/$job" | jq -r .outcome)
+            [ "$outcome" = stored ] && exit 0
+            sleep 0.5
+          done
+          echo "job $job ended as $outcome"; docker compose logs api worker; exit 1
+
+      - if: always()
+        run: docker compose down -v

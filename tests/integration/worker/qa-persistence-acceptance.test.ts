@@ -14,7 +14,7 @@ import { testDbEnv } from '../global-setup.js';
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const { db, pool } = createDb({ ...loadMigrateConfig(testDbEnv()), DATABASE_POOL_MAX: 2 }, { warn: () => {} });
-const logger = { info: vi.fn(), error: vi.fn() };
+const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
 function processPayload(payload: TivePayload, persistOverrides?: PersistOverrides) {
   return createProcessor({ db, logger, persistOverrides })({ id: 'qa-job', data: payload });
@@ -81,7 +81,7 @@ describe('worker persistence acceptance', () => {
       latitude: 37.7749,
       longitude: -122.4194,
       locationAccuracy: 5,
-      locationAccuracyCategory: null,
+      locationAccuracyCategory: 'High',
       locationSource: 'GPS',
       fullAddress: 'San Francisco, CA 94102, USA',
       batteryLevel: 82,
@@ -109,16 +109,17 @@ describe('worker persistence acceptance', () => {
     expect(indexes.rows.map((row) => row.indexname)).toEqual(expect.arrayContaining(['ix_readings_location']));
   });
 
-  it('TC-15: completes the same (device, timestamp) as a duplicate and keeps the first reading', async () => {
+  it('TC-15: completes the same (device, timestamp) with other values as a conflict and keeps the first reading', async () => {
     const [first, second] = duplicatePair();
     await processPayload(first);
 
-    await expect(processPayload(second)).resolves.toEqual({ status: 'duplicate' });
+    await expect(processPayload(second)).resolves.toMatchObject({ status: 'conflict' });
+    await expect(processPayload(first)).resolves.toMatchObject({ status: 'duplicate' });
     expect(logger.info).toHaveBeenCalled();
     const { devices: found, readings: stored } = await rowsFor(first);
     expect(found).toHaveLength(1);
     expect(stored).toHaveLength(1);
-    expect(stored[0]!.temperature).toBe(first.Temperature!.Celsius);
+    expect(stored[0]!.temperature).toBe(10.08);
   });
 
   it('TC-16: fails unrecoverably on uuid collisions and leaves no partial rows', async () => {

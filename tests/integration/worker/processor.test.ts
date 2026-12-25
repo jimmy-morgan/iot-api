@@ -16,7 +16,7 @@ import { testDbEnv } from '../global-setup.js';
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const { db, pool } = createDb({ ...loadMigrateConfig(testDbEnv()), DATABASE_POOL_MAX: 4 }, { warn: () => {} });
-const logger = { info: vi.fn(), error: vi.fn() };
+const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
 function processPayload(payload: TivePayload, persistOverrides?: PersistOverrides) {
   return createProcessor({ db, logger, persistOverrides })({ id: 'job-test', data: payload });
@@ -87,22 +87,26 @@ describe('worker processor with PostgreSQL', () => {
     });
     expect(reading).toMatchObject({
       timestamp: payload.EntryTimeEpoch,
-      temperature: 10.078125,
-      humidity: 38.70000076293945,
+      accountId: 478,
+      shipmentId: 'CL-13686/PHARMA-SHIP/COLD-LOGISTICS',
+      temperature: 10.08,
+      probeTemperature: 9.94,
+      humidity: 38.7,
       lightLevel: 0,
-      accelerometerX: -0.5625,
-      accelerometerY: -0.4375,
-      accelerometerZ: 0.6875,
-      accelerometerMagnitude: 0.9901862198596787,
+      accelerometerX: -0.563,
+      accelerometerY: -0.438,
+      accelerometerZ: 0.688,
+      accelerometerMagnitude: 0.99,
       latitude: 40.810562,
       longitude: -73.879285,
       locationAccuracy: 23,
-      locationAccuracyCategory: null,
+      locationAccuracyCategory: 'High',
       locationSource: 'WiFi',
       fullAddress: '114 Hunts Point Market, Bronx, NY 10474, USA',
       batteryLevel: 65,
       cellularDbm: -100,
       wifiAccessPoints: 5,
+      qualityFlags: [],
     });
 
     expect(payloads).toHaveLength(1);
@@ -152,21 +156,38 @@ describe('worker processor with PostgreSQL', () => {
     expect(result).toMatchObject({ status: 'stored', device_uuid: device!.uuid });
   });
 
-  it('completes a redelivery with different values as a duplicate and keeps the first write', async () => {
+  it('completes a redelivery with different values as a quarantined conflict and keeps the first write', async () => {
     const [first, second] = duplicatePair();
-    await processPayload(first);
+    const { reading_uuid: readingUuid } = (await processPayload(first)) as { reading_uuid: string };
     const before = (await rowsFor(first.DeviceId)).device;
-    await expect(processPayload({ ...second, DeviceName: 'RENAMED' })).resolves.toEqual({ status: 'duplicate' });
-    expect(logger.info).toHaveBeenCalledWith(
+    await expect(processPayload({ ...second, DeviceName: 'RENAMED' })).resolves.toEqual({
+      status: 'conflict',
+      reading_uuid: readingUuid,
+      quarantine_uuid: expect.any(String),
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
       expect.objectContaining({ device_imei: first.DeviceId, timestamp: first.EntryTimeEpoch }),
-      'duplicate reading skipped',
+      'conflicting reading quarantined',
     );
     const { device, readings: stored, payloads } = await rowsFor(first.DeviceId);
     expect(stored).toHaveLength(1);
     expect(payloads).toHaveLength(1);
-    expect(stored[0]!.temperature).toBe(10.078125);
+    expect(stored[0]!.temperature).toBe(10.08);
     expect(payloads[0]!.tivePayload).toEqual(first);
     expect(device).toEqual(before);
+  });
+
+  it('completes an identical redelivery as a plain duplicate', async () => {
+    const payload = uniquePayload();
+    const { reading_uuid: readingUuid } = (await processPayload(payload)) as { reading_uuid: string };
+    await expect(processPayload(structuredClone(payload))).resolves.toEqual({
+      status: 'duplicate',
+      reading_uuid: readingUuid,
+    });
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ device_imei: payload.DeviceId }),
+      'duplicate reading skipped',
+    );
   });
 
   it('stores null for every missing optional reading and keeps zeros', async () => {
@@ -199,13 +220,21 @@ describe('worker processor with PostgreSQL', () => {
     });
   });
 
-  it('stores fractional accuracy and battery readings unchanged', async () => {
+  it('rounds fractional accuracy and battery readings to the PAXAFE integers', async () => {
     const base = uniquePayload();
     const payload = { ...base, Battery: { Percentage: 87.5 }, Location: { ...base.Location, Accuracy: { Meters: 0.4 } } };
     await processPayload(payload);
     const { readings: stored, payloads } = await rowsFor(payload.DeviceId);
-    expect(stored[0]).toMatchObject({ locationAccuracy: 0.4, batteryLevel: 87.5 });
-    expect(payloads[0]!.paxafeLocation).toMatchObject({ location_accuracy: 0.4, battery_level: 87.5 });
+    expect(stored[0]).toMatchObject({ locationAccuracy: 0, batteryLevel: 88 });
+    expect(payloads[0]!.paxafeLocation).toMatchObject({ location_accuracy: 0, battery_level: 88 });
+    expect(payloads[0]!.tivePayload).toEqual(payload);
+  });
+
+  it('stores a sentinel probe reading as null with its quality flag', async () => {
+    const payload = uniquePayload({ ProbeTemperature: { Celsius: 327.67, Fahrenheit: 621.806 } });
+    await processPayload(payload);
+    const { readings: stored } = await rowsFor(payload.DeviceId);
+    expect(stored[0]).toMatchObject({ probeTemperature: null, qualityFlags: ['probe_temperature_sentinel'] });
   });
 
   it('stores the largest Wi-Fi count the integer column holds', async () => {

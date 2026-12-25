@@ -54,6 +54,7 @@ describe('POST /api/webhook/tive', () => {
       ['a fractional WifiAccessPointUsedCount', withLocation({ WifiAccessPointUsedCount: 0.4 })],
       ['a WifiAccessPointUsedCount above the integer column', withLocation({ WifiAccessPointUsedCount: 2147483648 })],
       ['a seconds EntryTimeEpoch', { ...uniquePayload(), EntryTimeEpoch: 1739561246 }],
+      ['an EntryTimeEpoch over a day ahead of the server clock', { ...uniquePayload(), EntryTimeEpoch: Date.now() + 2 * 86_400_000 }],
       ['a string where a number is expected', { ...uniquePayload(), Temperature: { Celsius: '10.5' } }],
       ['a missing DeviceId', { ...uniquePayload(), DeviceId: undefined }],
       ['a missing DeviceName', { ...uniquePayload(), DeviceName: undefined }],

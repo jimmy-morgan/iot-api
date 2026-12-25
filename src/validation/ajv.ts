@@ -31,6 +31,8 @@ export function createAjv(vendorSchema: JsonSchema): Ajv {
     removeAdditional: false,
     allErrors: false,
     allowUnionTypes: true,
+    // The overlays add constraints to fields the vendor schema types in the same allOf, without repeating `type`.
+    strictTypes: false,
   } as const;
   const ajv = String(vendorSchema.$schema ?? '').includes('2020-12') ? new Ajv2020(options) : new Ajv(options);
   addFormats(ajv);
