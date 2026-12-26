@@ -285,6 +285,25 @@ The free web plan has no background workers, so the API runs with `WORKER_IN_PRO
 
 Any host that runs a container works the same way: the image's default command is the API, `node dist/worker.js` the worker and `node dist/db/migrate.js` the migration. With a managed PostgreSQL that requires TLS (Neon, Supabase), set `POSTGRES_SSL=true`; with a hosted Redis that requires AUTH, set `VALKEY_PASSWORD` or use a `rediss://` URL.
 
+### Measured on Render
+
+One burst from the deployed sender on 2026-12-26, with the API awake. The sender generates distinct readings and posts them to the API's public URL, 10 requests in flight at a time, and times each request from the sender's server, so the latency includes the trip through Render's and Cloudflare's edge both ways.
+
+| Setup | |
+|---|---|
+| API | Render free web service (512 MB, 0.1 CPU), worker in the same process with `WORKER_CONCURRENCY=5` |
+| Queue and database | Render free Key Value; Render free Postgres 18 |
+| Rate limit | 300 requests a minute per key |
+
+| Burst of 50 distinct readings | Result |
+|---|---|
+| Accepted (202) | 50 of 50 |
+| Rate limited (429), other, skipped | 0, 0, 0 |
+| Total time | 1,633 ms, about 31 accepted payloads a second |
+| Latency min / median / max | 93 / 212 / 731 ms |
+
+So on the smallest Render plan, with a tenth of a CPU, the webhook accepted every payload of the burst, with a median answer of about 0.2 s seen from outside. 50 requests stay under the 300-a-minute limit, so this run shows no 429s; a burst past the limit within a minute would. Not measured here: time to persistence and queue drain under load (pipeline health reports p95 accepted-to-stored, but only per deployment, not for this run), and a cold start, which adds about a minute to the first request.
+
 ## Scaling and next steps
 
 - **Throughput.** The API is stateless and scales horizontally (rate limits live in Valkey); workers scale by `WORKER_CONCURRENCY` and by count. Each reading is one transaction of three small inserts, so PostgreSQL write throughput is the ceiling well before the API.
