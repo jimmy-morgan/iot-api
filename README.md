@@ -183,6 +183,8 @@ curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/shipments/CL-13
 | `latency_ms` | p95 webhook response time for accepted payloads (from the moment the request arrives, so auth, parsing and validation count) and p95 time from accepted to stored for new readings (duplicates and conflicts left out), over the last 500 of each |
 | `valkey_memory` | Valkey's `used_bytes`, `max_bytes` and `used_ratio` from `INFO memory`; past 0.9 the status is *degraded*, since a full Valkey refuses new jobs |
 
+**p95** is the 95th percentile: sort the measurements from fastest to slowest, and 95% of them are at or under the p95; only the slowest 5% take longer. It is reported rather than the average, which a few very slow requests barely move, or the maximum, which one fluke decides, because it says how slow the pipeline is for nearly every request, the unlucky ones included. With 100 requests that mostly take about 200 ms and a few that take 1–2 s, the median is about 200 ms, the p95 perhaps 700 ms and the maximum 2 s.
+
 The route checks the key and then a limit kept in the API process (120 a minute), not the Valkey-backed limiter the other routes use: that one fails closed, and would turn a Valkey outage into a 503 instead of a report of it. The counters and latency samples live in Valkey under `pipeline:*`, written fire-and-forget so they never slow a webhook or a job, and start over when Valkey loses its data. A byte-identical redelivery is answered from its existing job, so it counts as received without being processed again.
 
 ### Quarantine
