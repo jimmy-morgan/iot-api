@@ -86,16 +86,14 @@ describe('reconcileFailedJobs', () => {
     expect(rows).toHaveLength(2);
   });
 
-  it('lets only one of two concurrent passes record a failure, and counts it', async () => {
+  it('lets only one of two concurrent passes record a failure', async () => {
     const job = failedJob('connect ECONNREFUSED');
     const { db, rows } = recordingDb();
     const recovered = memorySet();
-    const onRecovered = vi.fn();
-    const deps = { db, readingQueue: queueOf([job]), quarantineQueue: emptyQueue(), recovered, logger, onRecovered };
+    const deps = { db, readingQueue: queueOf([job]), quarantineQueue: emptyQueue(), recovered, logger };
     const counts = await Promise.all([reconcileFailedJobs(deps as never), reconcileFailedJobs(deps as never)]);
     expect(counts.sort()).toEqual([0, 1]);
     expect(rows).toHaveLength(1);
-    expect(onRecovered).toHaveBeenCalledTimes(1);
   });
 
   it('logs a deferred pass without the database error message, which can hold bound parameters', async () => {

@@ -59,8 +59,6 @@ export interface ReconcileDeps {
   quarantineQueue: Pick<Queue<QuarantineInput>, 'getFailed'>;
   recovered: RecoveredSet;
   logger: Pick<Logger, 'info' | 'warn'>;
-  /** Told each recovery, so the pipeline's dead-letter count includes them. */
-  onRecovered?: () => void;
 }
 
 async function* failedJobs<T>(queue: Pick<Queue<T>, 'getFailed'>): AsyncGenerator<FailedJob<T>> {
@@ -84,7 +82,6 @@ export async function reconcileFailedJobs({
   quarantineQueue,
   recovered,
   logger,
-  onRecovered,
 }: ReconcileDeps): Promise<number> {
   let count = 0;
   const recover = async <T>(job: FailedJob<T>, input: QuarantineInput) => {
@@ -98,7 +95,6 @@ export async function reconcileFailedJobs({
     }
     await recovered.confirm(marker);
     count += 1;
-    onRecovered?.();
   };
   for await (const job of failedJobs(readingQueue)) {
     if (RECORDED_REASONS.has(job.failedReason)) continue;

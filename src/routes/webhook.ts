@@ -74,7 +74,6 @@ export async function webhookRoutes(fastify: FastifyInstance, options: WebhookOp
           request.log,
         );
         request.log.info({ reason, quarantined }, 'tive payload rejected');
-        options.stats?.increment('rejected');
         return reply.status(400).send({ error: 'validation_failed', message: reason, quarantined });
       }
       const { jobId, redelivered } = await enqueueTivePayload(options.queue, request.body, options.enqueueTimeoutMs);

@@ -56,14 +56,9 @@ export function startWorkers({
   readingWorker.on('failed', logJobFailure(logger));
   const stats = createPipelineStats(connection, statsPrefix);
   readingWorker.on('completed', (job, result: PersistResult) => {
-    stats.increment(result.status);
+    if (result.status === 'duplicate') stats.increment('duplicate');
     if (result.status === 'stored' && job.finishedOn) {
       stats.recordLatency(END_TO_END_LATENCY_KEY, job.finishedOn - job.timestamp);
-    }
-  });
-  readingWorker.on('failed', (job, err) => {
-    if (job && err.name === 'UnrecoverableError' && /^persist_(rejected|retries_exhausted)$/.test(err.message)) {
-      stats.increment('dead_letter');
     }
   });
   stats.heartbeat();
@@ -102,7 +97,6 @@ export function startWorkers({
     quarantineQueue: quarantineQueueClient,
     recovered: valkeyRecoveredSet(connection, `${tiveQueue}:recovered`),
     logger,
-    onRecovered: () => stats.increment('dead_letter'),
   });
   logger.info({ queues: [tiveQueue, quarantineQueue], concurrency }, 'worker started');
 

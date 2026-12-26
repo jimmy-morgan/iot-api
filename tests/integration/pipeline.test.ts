@@ -1,5 +1,8 @@
+import { eq, sql } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { recordQuarantine } from '../../src/db/quarantine.js';
+import { quarantinedPayloads } from '../../src/db/schema.js';
 import { createPipelineStats, END_TO_END_LATENCY_KEY } from '../../src/lib/pipeline-stats.js';
 import { uniquePayload } from '../fixtures/duplicates.js';
 import { API_KEY, buildTestApp, jsonHeaders, type TestApp } from './helpers.js';
@@ -35,7 +38,7 @@ describe('GET /api/pipeline', () => {
       components: { api: 'accepting', valkey: 'connected', postgres: 'connected', worker: 'stale' },
       queue: { waiting: 0, active: 0, delayed: 0, failed: 0 },
     });
-    expect(typeof body.stored_total).toBe('number');
+    expect(typeof body.counts.stored).toBe('number');
   });
 
   it('counts accepted and rejected webhooks, queue depth and ingest latency, and turns operational with a worker', async () => {
@@ -49,11 +52,11 @@ describe('GET /api/pipeline', () => {
     const worker = createPipelineStats(client, testApp.statsPrefix);
     worker.heartbeat();
     worker.recordLatency(END_TO_END_LATENCY_KEY, 120);
-    await until(async () => (await pipeline()).counts.rejected === 1 && (await pipeline()).counts.received === 1);
+    await until(async () => (await pipeline()).counts.received === 1);
     const body = await pipeline();
     expect(body.status).toBe('operational');
     expect(body.components.worker).toBe('running');
-    expect(body.counts).toMatchObject({ received: 1, rejected: 1, stored: 0 });
+    expect(body.counts.received).toBe(1);
     expect(body.counted_since).toEqual(expect.any(String));
     expect(body.queue.waiting).toBe(1);
     expect(body.latency_ms.ingest_samples).toBe(1);
@@ -70,6 +73,32 @@ describe('GET /api/pipeline', () => {
     const { counts } = await pipeline();
     expect(counts.received).toBe(before.received + 2);
     expect(counts.duplicate).toBe(before.duplicate + 1);
+  });
+});
+
+describe('GET /api/pipeline table counts', () => {
+  it('reads stored, rejected, conflict and dead-letter counts from PostgreSQL, so deleting rows lowers them', async () => {
+    const { db } = testApp.app.clients;
+    const before = (await pipeline()).counts;
+    const imei = `9${Date.now()}`.slice(0, 15);
+    const body = { DeviceId: imei, marker: Math.random() };
+    for (let i = 0; i < 3; i += 1) await recordQuarantine(db, { stage: 'validation', reason: 'test', body });
+    await recordQuarantine(db, { stage: 'conflict', reason: 'test', body });
+    await recordQuarantine(db, { stage: 'dead_letter', reason: 'test', body });
+
+    const during = (await pipeline()).counts;
+    expect(during.rejected).toBe(before.rejected + 3);
+    expect(during.conflict).toBe(before.conflict + 1);
+    expect(during.dead_letter).toBe(before.dead_letter + 1);
+    const readings = await db.execute<{ n: string }>(sql`SELECT count(*) AS n FROM readings`);
+    expect(during.stored).toBe(Number(readings.rows[0]!.n));
+
+    await db.delete(quarantinedPayloads).where(eq(quarantinedPayloads.deviceImei, imei));
+    expect((await pipeline()).counts).toMatchObject({
+      rejected: before.rejected,
+      conflict: before.conflict,
+      dead_letter: before.dead_letter,
+    });
   });
 });
 

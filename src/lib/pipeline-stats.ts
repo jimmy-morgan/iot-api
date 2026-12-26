@@ -14,7 +14,8 @@ export const LATENCY_SAMPLES = 500;
 export const WORKER_HEARTBEAT_MS = 5000;
 export const WORKER_STALE_MS = 30_000;
 
-export const COUNTER_NAMES = ['received', 'rejected', 'stored', 'duplicate', 'conflict', 'dead_letter'] as const;
+// Only events with no table behind them; /api/pipeline reads the other counts from PostgreSQL.
+export const COUNTER_NAMES = ['received', 'duplicate'] as const;
 export type CounterName = (typeof COUNTER_NAMES)[number];
 
 export interface PipelineStats {

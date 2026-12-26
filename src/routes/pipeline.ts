@@ -25,12 +25,20 @@ export const HEALTH_RATE_MAX = 120;
 export const HEALTH_RATE_WINDOW_MS = 60_000;
 export const HEALTH_FAILED_AUTH_MAX = 10;
 
+// received and duplicate are events with no table behind them, counted in Valkey since counted_since. The rest
+// are read from PostgreSQL, so they always match the tables, deletes included: stored is the readings, and the
+// quarantine stages count every delivery they recorded (receive_count), not just distinct bodies.
 const counts = {
   type: 'object',
   properties: Object.fromEntries(
-    ['received', 'rejected', 'stored', 'duplicate', 'conflict', 'dead_letter'].map((name) => [name, { type: 'integer' }]),
+    ['received', 'rejected', 'stored', 'duplicate', 'conflict', 'dead_letter'].map((name) => [
+      name,
+      { type: ['integer', 'null'] },
+    ]),
   ),
 };
+
+type TableCounts = { stored: string; rejected: string; conflict: string; dead_letter: string };
 
 const pipelineSchema = {
   type: 'object',
@@ -47,9 +55,7 @@ const pipelineSchema = {
       },
     },
     counts,
-    counted_since: { type: ['string', 'null'] },
-    stored_total: { type: ['integer', 'null'] },
-    quarantined_total: { type: ['integer', 'null'] },
+    counted_since: { type: ['string', 'null'], description: 'Since when received and duplicate have been counted.' },
     queue: {
       type: ['object', 'null'],
       properties: Object.fromEntries(['waiting', 'active', 'delayed', 'failed'].map((name) => [name, { type: 'integer' }])),
@@ -129,9 +135,13 @@ export async function pipelineRoutes(fastify: FastifyInstance, options: Pipeline
       const [stats, totals, queueCounts, memoryInfo] = await Promise.all([
         settle<StoredStats>(readPipelineStats(options.statsClient, options.statsPrefix)),
         settle(
-          options.db.execute<{ stored: string; quarantined: string }>(
-            sql`SELECT (SELECT count(*) FROM readings) AS stored, (SELECT count(*) FROM quarantined_payloads) AS quarantined`,
-          ),
+          options.db.execute<TableCounts>(sql`
+            SELECT
+              (SELECT count(*) FROM readings) AS stored,
+              coalesce(sum(receive_count) FILTER (WHERE stage IN ('validation', 'transform')), 0) AS rejected,
+              coalesce(sum(receive_count) FILTER (WHERE stage = 'conflict'), 0) AS conflict,
+              coalesce(sum(receive_count) FILTER (WHERE stage = 'dead_letter'), 0) AS dead_letter
+            FROM quarantined_payloads`),
         ),
         settle(options.queue.getJobCounts('waiting', 'active', 'delayed', 'failed')),
         settle(options.statsClient.info('memory')),
@@ -158,10 +168,15 @@ export async function pipelineRoutes(fastify: FastifyInstance, options: Pipeline
           worker,
           worker_last_seen_at: iso(heartbeat),
         },
-        counts: stats?.counts ?? {},
+        counts: {
+          received: stats ? stats.counts.received : null,
+          duplicate: stats ? stats.counts.duplicate : null,
+          stored: row ? Number(row.stored) : null,
+          rejected: row ? Number(row.rejected) : null,
+          conflict: row ? Number(row.conflict) : null,
+          dead_letter: row ? Number(row.dead_letter) : null,
+        },
         counted_since: iso(stats?.since ?? null),
-        stored_total: row ? Number(row.stored) : null,
-        quarantined_total: row ? Number(row.quarantined) : null,
         queue: queueCounts
           ? {
               waiting: queueCounts.waiting ?? 0,
