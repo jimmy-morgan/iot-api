@@ -5,7 +5,7 @@ import { createMarkApiKey, requireApiKey } from '../auth/api-key.js';
 import type { Db } from '../db/client.js';
 import { percentile, readPipelineStats, WORKER_STALE_MS, type StoredStats } from '../lib/pipeline-stats.js';
 import { withTimeout } from '../lib/timeout.js';
-import { localRateLimitHook } from '../plugins/rate-limit.js';
+import { localFailedAuthLimitHook, localRateLimitHook } from '../plugins/rate-limit.js';
 import type { TiveQueue } from '../queue/tive-queue.js';
 import { errorSchemas, SECURITY } from './openapi.js';
 
@@ -23,6 +23,7 @@ type Check = 'connected' | 'unreachable';
 
 export const HEALTH_RATE_MAX = 120;
 export const HEALTH_RATE_WINDOW_MS = 60_000;
+export const HEALTH_FAILED_AUTH_MAX = 10;
 
 const counts = {
   type: 'object',
@@ -98,7 +99,13 @@ export function parseMemoryInfo(info: string): { used_bytes: number; max_bytes: 
 export async function pipelineRoutes(fastify: FastifyInstance, options: PipelineOptions): Promise<void> {
   const now = options.now ?? Date.now;
   // Not the Valkey-backed limiter: that one fails closed, which would hide exactly the outage this view reports.
-  const onRequest = [createMarkApiKey(options.apiKey), requireApiKey, localRateLimitHook(HEALTH_RATE_MAX, HEALTH_RATE_WINDOW_MS)];
+  // Wrong or missing keys are throttled per IP before the key check, valid ones by the shared limit after it.
+  const onRequest = [
+    createMarkApiKey(options.apiKey),
+    localFailedAuthLimitHook(HEALTH_FAILED_AUTH_MAX, HEALTH_RATE_WINDOW_MS),
+    requireApiKey,
+    localRateLimitHook(HEALTH_RATE_MAX, HEALTH_RATE_WINDOW_MS),
+  ];
   const settle = async <T>(work: Promise<T>): Promise<T | null> => {
     try {
       return await withTimeout(work, options.timeoutMs);

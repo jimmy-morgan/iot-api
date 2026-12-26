@@ -82,3 +82,32 @@ export function localRateLimitHook(max: number, windowMs: number, now: () => num
     }
   };
 }
+
+/**
+ * Throttles requests without a valid key per IP, in this process, for routes that can't use the Valkey limiter.
+ * Runs before the key check, so key guessing there is as slow as on the other routes. The table is capped: when
+ * it is full, the oldest entry is dropped, so a flood of addresses can't grow it without bound.
+ */
+export function localFailedAuthLimitHook(
+  max: number,
+  windowMs: number,
+  { maxEntries = 10_000, now = Date.now }: { maxEntries?: number; now?: () => number } = {},
+) {
+  const attempts = new Map<string, { windowStart: number; used: number }>();
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    if (request.authenticated) return;
+    const at = now();
+    let entry = attempts.get(request.ip);
+    if (!entry || at - entry.windowStart >= windowMs) {
+      attempts.delete(request.ip);
+      if (attempts.size >= maxEntries) attempts.delete(attempts.keys().next().value!);
+      entry = { windowStart: at, used: 0 };
+      attempts.set(request.ip, entry);
+    }
+    entry.used += 1;
+    if (entry.used > max) {
+      const retryAfter = Math.ceil((entry.windowStart + windowMs - at) / 1000);
+      return reply.status(429).header('retry-after', String(retryAfter)).send({ error: 'rate_limited' });
+    }
+  };
+}

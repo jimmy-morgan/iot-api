@@ -102,3 +102,37 @@ describe('parseMemoryInfo', () => {
     expect(parseMemoryInfo('garbage')).toBeNull();
   });
 });
+
+describe('localFailedAuthLimitHook', () => {
+  const reply = () => {
+    const r = { statusCode: 200, status: (code: number) => ((r.statusCode = code), r), header: () => r, send: () => r };
+    return r;
+  };
+  const run = async (hook: (request: never, reply: never) => Promise<unknown>, request: object) => {
+    const r = reply();
+    await hook(request as never, r as never);
+    return r.statusCode;
+  };
+
+  it('throttles unauthenticated requests per IP, and never counts or blocks a valid key', async () => {
+    const { localFailedAuthLimitHook } = await import('../../src/plugins/rate-limit.js');
+    let clock = 0;
+    const hook = localFailedAuthLimitHook(2, 1000, { now: () => clock });
+    const guesser = { ip: '1.1.1.1', authenticated: false };
+    expect([await run(hook, guesser), await run(hook, guesser), await run(hook, guesser)]).toEqual([200, 200, 429]);
+    expect(await run(hook, { ip: '2.2.2.2', authenticated: false })).toBe(200);
+    expect(await run(hook, { ip: '1.1.1.1', authenticated: true })).toBe(200);
+    clock = 1000;
+    expect(await run(hook, guesser)).toBe(200);
+  });
+
+  it('caps the table by dropping the oldest address', async () => {
+    const { localFailedAuthLimitHook } = await import('../../src/plugins/rate-limit.js');
+    const hook = localFailedAuthLimitHook(1, 60_000, { maxEntries: 2, now: () => 0 });
+    await run(hook, { ip: 'a', authenticated: false });
+    await run(hook, { ip: 'b', authenticated: false });
+    await run(hook, { ip: 'c', authenticated: false });
+    expect(await run(hook, { ip: 'a', authenticated: false })).toBe(200);
+    expect(await run(hook, { ip: 'c', authenticated: false })).toBe(429);
+  });
+});

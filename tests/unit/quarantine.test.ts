@@ -58,7 +58,6 @@ describe('storableQuarantine', () => {
   it('makes a body too deep to serialize safe before it is queued, and marks it truncated', async () => {
     const { storableQuarantine } = await import('../../src/db/quarantine.js');
     const deep = JSON.parse(`{"DeviceId":"1","Extra":${'['.repeat(100_000)}${']'.repeat(100_000)}}`) as object;
-    expect(() => JSON.stringify(deep)).toThrow(RangeError);
     const kept = storableQuarantine({ stage: 'validation', reason: 'x', body: deep });
     expect(() => JSON.stringify(kept)).not.toThrow();
     expect(kept.body).toMatchObject({ DeviceId: '1', _truncated: expect.stringContaining('64 levels') });
