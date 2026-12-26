@@ -90,9 +90,9 @@ export function jsonHeaders(extra: Record<string, string> = {}) {
   return { 'content-type': 'application/json', 'x-api-key': API_KEY, ...extra };
 }
 
-/** The id migration 0003 gave a provider code, to compare with `devices.provider_id`. */
-export async function providerIdOf(db: Db, code: string): Promise<number> {
-  const [row] = await db.select({ id: providers.id }).from(providers).where(eq(providers.code, code));
-  if (!row) throw new Error(`no provider ${code}`);
+/** The id migration 0003 gave a provider, to compare with `devices.provider_id`. */
+export async function providerIdOf(db: Db, name: string): Promise<number> {
+  const [row] = await db.select({ id: providers.id }).from(providers).where(eq(providers.name, name));
+  if (!row) throw new Error(`no provider ${name}`);
   return row.id;
 }

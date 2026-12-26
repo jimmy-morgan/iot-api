@@ -29,6 +29,13 @@
       "when": 1798325769987,
       "tag": "0003_provider_lookup_and_value_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798326262569,
+      "tag": "0004_providers_name_and_reading_times",
+      "breakpoints": true
     }
   ]
 }

@@ -68,6 +68,12 @@ const readingSchema = {
     cellular_dbm: nullableNumber,
     wifi_access_points: { type: ['integer', 'null'] },
     quality_flags: { type: 'array', items: { type: 'string' } },
+    received_at: {
+      type: ['string', 'null'],
+      format: 'date-time',
+      description: 'When the webhook accepted the payload; null for readings stored before it was recorded.',
+    },
+    created_at: { type: 'string', format: 'date-time', description: 'When the reading was written to the database.' },
     location: { ...freeObject, type: ['object', 'null'] },
     device: {
       type: 'object',

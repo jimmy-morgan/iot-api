@@ -65,6 +65,26 @@ afterAll(async () => {
 });
 
 describe('worker processor with PostgreSQL', () => {
+  it('keeps the event time, the time the webhook accepted the job and the time the row was written apart', async () => {
+    const payload = uniquePayload();
+    const acceptedAt = Date.now() - 5000;
+    await createProcessor({ db, logger })({ id: 'job-times', data: payload, timestamp: acceptedAt });
+
+    const { readings: stored } = await rowsFor(payload.DeviceId);
+    const reading = stored[0]!;
+    expect(reading.timestamp).toBe(payload.EntryTimeEpoch);
+    expect(reading.receivedAt).toEqual(new Date(acceptedAt));
+    expect(reading.createdAt.getTime()).toBeGreaterThanOrEqual(acceptedAt);
+  });
+
+  it('leaves received_at null when the job has no enqueue time', async () => {
+    const payload = uniquePayload();
+    await processPayload(payload);
+    const { readings: stored } = await rowsFor(payload.DeviceId);
+    expect(stored[0]!.receivedAt).toBeNull();
+    expect(stored[0]!.createdAt).toBeInstanceOf(Date);
+  });
+
   it('stores a full reading as a device and a reading with every value in its column, and its payloads', async () => {
     const payload = uniquePayload();
     const result = await processPayload(payload);

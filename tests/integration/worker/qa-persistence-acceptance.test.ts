@@ -104,6 +104,7 @@ describe('worker persistence acceptance', () => {
         'fk_devices_provider_id',
         'ck_readings_location_source',
         'ck_readings_location_accuracy_category',
+      'ck_readings_battery_level',
         'uq_readings_uuid',
         'uq_readings_device_ts',
         'fk_readings_device_id',

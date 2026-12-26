@@ -201,6 +201,8 @@ describe('inspection routes', () => {
         cellular_dbm: -100,
         wifi_access_points: 5,
         quality_flags: [],
+        received_at: null,
+        created_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
         location: { type: 'Point', coordinates: [-73.879285, 40.810562] },
         device: {
           uuid: result.device_uuid,

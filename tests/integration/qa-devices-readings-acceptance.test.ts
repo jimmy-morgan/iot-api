@@ -294,6 +294,15 @@ describe('worker stores devices, readings and reading_payloads', () => {
     });
     await expect(reading(3, { locationSource: 'WiFi', locationAccuracyCategory: 'Medium' })).resolves.toBeDefined();
     await expect(reading(4, { locationSource: null, locationAccuracyCategory: null })).resolves.toBeDefined();
+    await expect(reading(5, { batteryLevel: 101 })).rejects.toMatchObject({
+      cause: { code: '23514', constraint: 'ck_readings_battery_level' },
+    });
+    await expect(reading(6, { batteryLevel: -1 })).rejects.toMatchObject({
+      cause: { constraint: 'ck_readings_battery_level' },
+    });
+    await expect(reading(7, { batteryLevel: 0 })).resolves.toBeDefined();
+    await expect(reading(8, { batteryLevel: 100 })).resolves.toBeDefined();
+    await expect(reading(9, { batteryLevel: null })).resolves.toBeDefined();
   });
 
   it('devices.type accepts only the PAXAFE device types, and the provider must be one in the providers table', async () => {
@@ -421,6 +430,8 @@ describe('inspection endpoints', () => {
       location_accuracy: 23,
       battery_level: 65,
       wifi_access_points: 5,
+      received_at: null,
+      created_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
       location: { type: 'Point', coordinates: [-73.879285, 40.810562] },
       device: {
         uuid: result.device_uuid,

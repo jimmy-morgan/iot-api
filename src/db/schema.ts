@@ -24,20 +24,20 @@ const geography = customType<{ data: unknown; driverData: string }>({
 });
 
 // The PAXAFE schemas' provider enum, seeded by migration 0003. A new provider is a row, not a schema change.
-export const PROVIDER_CODES = ['Paxafe', 'Tive', 'TagnTrac', 'Others', 'Elpro', 'kn', 'peli', 'tempmate'] as const;
+export const PROVIDER_NAMES = ['Paxafe', 'Tive', 'TagnTrac', 'Others', 'Elpro', 'kn', 'peli', 'tempmate'] as const;
 
 export const providers = pgTable(
   'providers',
   {
     id: smallint('id').primaryKey().generatedAlwaysAsIdentity(),
-    code: text('code').notNull(),
+    name: text('name').notNull(),
   },
-  (t) => [unique('uq_providers_code').on(t.code)],
+  (t) => [unique('uq_providers_name').on(t.name)],
 );
 
-/** `provider_id` for a code, as a subquery; an unknown code yields null and fails the NOT NULL. */
-export const providerIdFor = (code: string) =>
-  sql<number>`(SELECT ${providers.id} FROM ${providers} WHERE ${providers.code} = ${code})`;
+/** `provider_id` for a provider name, as a subquery; an unknown name yields null and fails the NOT NULL. */
+export const providerIdFor = (name: string) =>
+  sql<number>`(SELECT ${providers.id} FROM ${providers} WHERE ${providers.name} = ${name})`;
 
 // The PAXAFE schemas' device type enum; text plus CHECK, like the readings' value checks.
 export const DEVICE_TYPES = ['Passive', 'Active', 'ELD', 'AIS', 'ADS'] as const;
@@ -49,8 +49,8 @@ export const devices = pgTable(
     uuid: uuid('uuid').notNull().default(sql`uuidv7()`),
     imei: text('imei').notNull(),
     name: text('name').notNull(),
-    providerId: smallint('provider_id').notNull(),
     type: text('type').notNull(),
+    providerId: smallint('provider_id').notNull(),
     firstSeenAt: bigint('first_seen_at', { mode: 'number' }).notNull(),
     lastSeenAt: bigint('last_seen_at', { mode: 'number' }).notNull(),
   },
@@ -91,6 +91,10 @@ export const readings = pgTable(
     cellularDbm: doublePrecision('cellular_dbm'),
     wifiAccessPoints: integer('wifi_access_points'),
     qualityFlags: text('quality_flags').array().notNull().default(sql`'{}'::text[]`),
+    // `timestamp` is when the tracker recorded the reading; these are when the webhook accepted it (the job's
+    // enqueue time, null for readings stored before migration 0004) and when the row was written.
+    receivedAt: timestamp('received_at', { withTimezone: true, mode: 'date' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     location: geography('location').generatedAlwaysAs(
       sql`ST_SetSRID(ST_MakePoint(longitude, latitude), 4326)::geography`,
     ),
@@ -105,6 +109,7 @@ export const readings = pgTable(
     // text plus CHECK rather than enum types: a value added later is one constraint swap, not ALTER TYPE.
     check('ck_readings_location_source', sql`${t.locationSource} IN ('GPS', 'WiFi', 'Cellular')`),
     check('ck_readings_location_accuracy_category', sql`${t.locationAccuracyCategory} IN ('High', 'Medium', 'Low')`),
+    check('ck_readings_battery_level', sql`${t.batteryLevel} BETWEEN 0 AND 100`),
   ],
 );
 

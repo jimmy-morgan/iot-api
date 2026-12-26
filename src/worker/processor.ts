@@ -53,7 +53,8 @@ export interface ProcessorDeps {
   persistOverrides?: PersistOverrides;
 }
 
-export type ProcessorJob = Pick<Job<TivePayload>, 'id' | 'data'> & Partial<Pick<Job<TivePayload>, 'attemptsMade' | 'opts'>>;
+export type ProcessorJob = Pick<Job<TivePayload>, 'id' | 'data'> &
+  Partial<Pick<Job<TivePayload>, 'attemptsMade' | 'opts' | 'timestamp'>>;
 
 const isLastAttempt = (job: ProcessorJob) =>
   job.opts?.attempts !== undefined && (job.attemptsMade ?? 0) + 1 >= job.opts.attempts;
@@ -84,8 +85,11 @@ export function createProcessor({ db, logger, persistOverrides }: ProcessorDeps)
     }
 
     try {
+      const { device, reading } = toDeviceAndReading(dto);
       const input = {
-        ...toDeviceAndReading(dto),
+        device,
+        // The job was added when the webhook accepted the payload (or a replay re-sent it).
+        reading: { ...reading, receivedAt: job.timestamp ? new Date(job.timestamp) : null },
         payloads: { tivePayload: job.data, paxafeSensor: dto.sensor, paxafeLocation: dto.location },
       };
       const result = await persistReading(db, input, persistOverrides);
