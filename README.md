@@ -256,8 +256,41 @@ Beyond the PAXAFE documents the reading keeps `probe_temperature` (`ProbeTempera
 In every table:
 
 - `id` is a `bigserial` for internal joins; `uuid` (`DEFAULT uuidv7()`, time-ordered) is the identifier to share externally.
-- `timestamp`, `first_seen_at` and `last_seen_at` are device times in epoch milliseconds (`bigint`), stored as received. Epoch time is UTC by definition. Server-side times in the quarantine are `timestamptz`.
+- `timestamp`, `first_seen_at` and `last_seen_at` are device times in epoch milliseconds (`bigint`), stored as received, matching Tive's `EntryTimeEpoch` and PAXAFE's `timestamp`. Epoch time is UTC by definition. Times the system records itself (`readings.received_at` and `created_at`, and the quarantine's) are `timestamptz`.
 - Readings are `double precision`, except the integers `location_accuracy`, `battery_level` and `wifi_access_points`; text fields are `text`; missing readings are `NULL` and zeros stay zeros.
+
+### Delivery delay
+
+Comparing device time with system time splits how late a reading was into two parts: the **delivery delay** (`received_at − timestamp`), how long after the tracker recorded it the webhook got it, which covers buffering on the device, coverage gaps and Tive's own delivery; and the **processing lag** (`created_at − received_at`), the time in the queue and the worker. A long delivery delay with a short processing lag is a tracker flushing buffered readings, not a slow pipeline. The conversion is `extract(epoch FROM received_at) * 1000`, because `timestamp` is epoch milliseconds and `received_at` is `timestamptz`.
+
+The latest readings, each with its delays in milliseconds:
+
+```sql
+SELECT
+  d.imei,
+  r.timestamp,
+  round(extract(epoch FROM r.received_at) * 1000 - r.timestamp) AS delivery_delay_ms,
+  round(extract(epoch FROM r.created_at - r.received_at) * 1000) AS processing_lag_ms
+FROM readings r
+JOIN devices d ON d.id = r.device_id
+WHERE r.received_at IS NOT NULL
+ORDER BY r.received_at DESC
+LIMIT 20;
+```
+
+The last day at a glance, with the p95 of each and the readings that arrived more than an hour after they were recorded:
+
+```sql
+SELECT
+  count(*) AS readings,
+  round(percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM received_at) * 1000 - timestamp)) AS p95_delivery_delay_ms,
+  round(percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM created_at - received_at) * 1000)) AS p95_processing_lag_ms,
+  count(*) FILTER (WHERE extract(epoch FROM received_at) * 1000 - timestamp > 3600000) AS delivered_over_an_hour_late
+FROM readings
+WHERE received_at > now() - interval '1 day';
+```
+
+Readings stored before migration `0004` have no `received_at`, so both queries skip them. A replayed payload gets the replay's time as `received_at`, so its delivery delay includes the time it spent in the quarantine.
 
 ## Design decisions
 
