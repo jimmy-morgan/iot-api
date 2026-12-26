@@ -90,6 +90,24 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
     reply.header('x-request-id', request.id);
   });
   app.setErrorHandler(errorHandler);
+  // TEMPORARY: proxy header diagnostic, removed once TRUST_PROXY is set.
+  app.addHook('onRequest', async (request) => {
+    if (request.headers['x-proxy-diagnostic'] !== '1') return;
+    const h = request.headers;
+    request.log.info(
+      {
+        proxy_diagnostic: {
+          ip: request.ip,
+          socket: request.socket.remoteAddress,
+          xff: h['x-forwarded-for'],
+          cf_connecting_ip: h['cf-connecting-ip'],
+          true_client_ip: h['true-client-ip'],
+          x_real_ip: h['x-real-ip'],
+        },
+      },
+      'proxy diagnostic',
+    );
+  });
   app.decorateRequest('authenticated', false);
   app.decorateRequest('apiKeyDigest', null);
 
