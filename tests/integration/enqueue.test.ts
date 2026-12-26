@@ -40,7 +40,7 @@ describe('enqueueTivePayload redeliveries', () => {
         if (event === 'completed' || job?.attemptsMade === JOB_ATTEMPTS) resolve();
       });
     });
-    const jobId = await enqueueTivePayload(queue, payload, TIMEOUT_MS);
+    const { jobId } = await enqueueTivePayload(queue, payload, TIMEOUT_MS);
     void worker.run();
     await settled;
     await worker.close();
@@ -54,7 +54,7 @@ describe('enqueueTivePayload redeliveries', () => {
     });
     expect(await (await queue.getJob(jobId))!.getState()).toBe('failed');
 
-    await expect(enqueueTivePayload(queue, payload, TIMEOUT_MS)).resolves.toBe(jobId);
+    await expect(enqueueTivePayload(queue, payload, TIMEOUT_MS)).resolves.toEqual({ jobId, redelivered: false });
     const job = (await queue.getJob(jobId))!;
     expect(await job.getState()).toBe('waiting');
     expect(job.attemptsMade).toBe(0);
@@ -70,7 +70,8 @@ describe('enqueueTivePayload redeliveries', () => {
       enqueueTivePayload(queue, payload, TIMEOUT_MS),
       enqueueTivePayload(queue, payload, TIMEOUT_MS),
     ]);
-    expect(results).toEqual([jobId, jobId]);
+    expect(results.map((r) => r.jobId)).toEqual([jobId, jobId]);
+    expect(results.every((r) => !r.redelivered)).toBe(true);
     const job = (await queue.getJob(jobId))!;
     expect(await job.getState()).toBe('waiting');
     expect(job.attemptsMade).toBe(0);
@@ -80,7 +81,7 @@ describe('enqueueTivePayload redeliveries', () => {
     const payload = uniquePayload();
     const jobId = await settle(payload, 'completed', async () => ({ status: 'stored' }));
 
-    await expect(enqueueTivePayload(queue, payload, TIMEOUT_MS)).resolves.toBe(jobId);
+    await expect(enqueueTivePayload(queue, payload, TIMEOUT_MS)).resolves.toEqual({ jobId, redelivered: true });
     expect(await (await queue.getJob(jobId))!.getState()).toBe('completed');
   });
 });

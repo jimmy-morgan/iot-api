@@ -77,9 +77,11 @@ export async function webhookRoutes(fastify: FastifyInstance, options: WebhookOp
         options.stats?.increment('rejected');
         return reply.status(400).send({ error: 'validation_failed', message: reason, quarantined });
       }
-      const jobId = await enqueueTivePayload(options.queue, request.body, options.enqueueTimeoutMs);
-      request.log.info({ job_id: jobId }, 'tive payload accepted');
+      const { jobId, redelivered } = await enqueueTivePayload(options.queue, request.body, options.enqueueTimeoutMs);
+      request.log.info({ job_id: jobId, redelivered }, 'tive payload accepted');
       options.stats?.increment('received');
+      // The worker only counts duplicates it processes; a byte-identical redelivery reuses the job and never reaches it.
+      if (redelivered) options.stats?.increment('duplicate');
       // From the moment the request arrived, so auth, the rate limit, parsing and validation are included.
       options.stats?.recordLatency(INGEST_LATENCY_KEY, reply.elapsedTime);
       return reply.status(202).send({ status: 'accepted', job_id: jobId });

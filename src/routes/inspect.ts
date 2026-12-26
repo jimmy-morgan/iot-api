@@ -312,7 +312,7 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
         await updateQuarantineReason(db, row.uuid, message);
         return reply.status(400).send({ error: 'validation_failed', message });
       }
-      const jobId = await enqueueTivePayload(queue, row.body as TivePayload, options.valkeyTimeoutMs);
+      const { jobId } = await enqueueTivePayload(queue, row.body as TivePayload, options.valkeyTimeoutMs);
       await markReplayed(db, row.uuid, jobId);
       return reply.status(202).send({ status: 'accepted', job_id: jobId });
     },

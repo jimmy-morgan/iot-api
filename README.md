@@ -177,7 +177,7 @@ curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/shipments/CL-13
 |---|---|
 | `status` | `operational` (Valkey, PostgreSQL and the worker all up), `degraded` (the webhook accepts, but readings would wait in the queue: PostgreSQL down or no worker heartbeat), `down` (Valkey unreachable, so the webhook can't accept) |
 | `components` | `api` (`accepting` / `not_accepting`), `valkey` and `postgres` (`connected` / `unreachable`), `worker` (`running` while its heartbeat, written every 5 s, is under 30 s old; `stale` otherwise) and `worker_last_seen_at` |
-| `counts` | `received` (202s), `rejected` (400s), `stored`, `duplicate`, `conflict` and `dead_letter`, with `counted_since` |
+| `counts` | `received` (202s), `rejected` (400s), `stored`, `duplicate`, `conflict` and `dead_letter`, with `counted_since`. `duplicate` covers both a byte-identical redelivery, counted by the webhook because it reuses the existing job and never reaches the worker, and a different body the worker finds equal to the stored reading |
 | `stored_total`, `quarantined_total` | row counts in PostgreSQL, which survive a Valkey restart |
 | `queue` | `waiting`, `active`, `delayed` and `failed` jobs |
 | `latency_ms` | p95 webhook response time for accepted payloads (from the moment the request arrives, so auth, parsing and validation count) and p95 time from accepted to stored for new readings (duplicates and conflicts left out), over the last 500 of each |

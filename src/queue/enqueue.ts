@@ -15,25 +15,32 @@ function isStateMismatch(err: unknown): boolean {
   return (err as { code?: unknown } | null)?.code === ErrorCode.JobNotInState;
 }
 
-async function enqueueOrRetry(queue: TiveQueue, payload: TivePayload, jobId: string): Promise<void> {
+/** True when the payload matches a job that isn't failed: a byte-identical redelivery the worker never sees. */
+async function enqueueOrRetry(queue: TiveQueue, payload: TivePayload, jobId: string): Promise<boolean> {
   const existing = await queue.getJob(jobId);
   if (!existing) {
     await queue.add(TIVE_JOB_NAME, payload, { jobId });
-    return;
+    return false;
   }
-  if ((await existing.getState()) !== 'failed') return;
+  if ((await existing.getState()) !== 'failed') return true;
   try {
     await existing.retry('failed', { resetAttemptsMade: true, resetAttemptsStarted: true });
   } catch (err) {
     // A concurrent redelivery already moved the job out of `failed`.
     if (!isStateMismatch(err)) throw err;
   }
+  return false;
+}
+
+export interface Enqueued {
+  jobId: string;
+  redelivered: boolean;
 }
 
 /** Enqueues a validated payload; redeliveries of failed jobs are retried, any other existing job is left alone. */
-export async function enqueueTivePayload(queue: TiveQueue, payload: TivePayload, timeoutMs: number): Promise<string> {
+export async function enqueueTivePayload(queue: TiveQueue, payload: TivePayload, timeoutMs: number): Promise<Enqueued> {
   const jobId = jobIdFor(payload);
   // BullMQ waits for its connection internally, unbounded by the ioredis timeouts.
-  await withValkeyTimeout(enqueueOrRetry(queue, payload, jobId), timeoutMs);
-  return jobId;
+  const redelivered = await withValkeyTimeout(enqueueOrRetry(queue, payload, jobId), timeoutMs);
+  return { jobId, redelivered };
 }

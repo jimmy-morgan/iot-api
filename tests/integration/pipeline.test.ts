@@ -59,6 +59,18 @@ describe('GET /api/pipeline', () => {
     expect(body.latency_ms.ingest_samples).toBe(1);
     expect(body.latency_ms.end_to_end_p95).toBe(120);
   });
+  it('counts a byte-identical redelivery as a duplicate, since it reuses the job and never reaches the worker', async () => {
+    const before = (await pipeline()).counts;
+    const payload = uniquePayload();
+    for (let i = 0; i < 2; i += 1) {
+      const res = await testApp.app.inject({ method: 'POST', url: '/api/webhook/tive', headers: jsonHeaders(), payload });
+      expect(res.statusCode).toBe(202);
+    }
+    await until(async () => (await pipeline()).counts.duplicate === before.duplicate + 1);
+    const { counts } = await pipeline();
+    expect(counts.received).toBe(before.received + 2);
+    expect(counts.duplicate).toBe(before.duplicate + 1);
+  });
 });
 
 describe('percentile', () => {
