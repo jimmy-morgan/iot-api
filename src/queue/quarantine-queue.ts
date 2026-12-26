@@ -1,7 +1,7 @@
 import { Queue, type JobsOptions } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
-import type { QuarantineInput } from '../db/quarantine.js';
+import { storableQuarantine, type QuarantineInput } from '../db/quarantine.js';
 import { withValkeyTimeout } from '../lib/valkey.js';
 
 export const QUARANTINE_QUEUE = 'tive-quarantine';
@@ -31,7 +31,9 @@ export async function enqueueQuarantine(
   logger: Pick<Logger, 'error'>,
 ): Promise<boolean> {
   try {
-    await withValkeyTimeout(queue.add(QUARANTINE_JOB_NAME, input), timeoutMs);
+    // BullMQ serializes the job with JSON.stringify, which a body nested too deep would overflow, so the body is
+    // made storable here, keeping the original's fingerprint.
+    await withValkeyTimeout(queue.add(QUARANTINE_JOB_NAME, storableQuarantine(input)), timeoutMs);
     return true;
   } catch (err) {
     logger.error({ err: { message: (err as Error).message }, stage: input.stage }, 'quarantine enqueue failed');

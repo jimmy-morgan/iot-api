@@ -37,14 +37,36 @@ const readingFields = {
     last_seen_at: devices.lastSeenAt,
   },
   payloads: {
-    tive_payload: readingPayloads.tivePayload,
     paxafe_sensor: readingPayloads.paxafeSensor,
     paxafe_location: readingPayloads.paxafeLocation,
   },
 };
 
+// The raw Tive body can be up to the 1 MB request limit, so only the one-reading route returns it; the PAXAFE
+// documents are small and schema-bounded, so lists keep them.
+const readingFieldsWithTive = {
+  ...readingFields,
+  payloads: { tive_payload: readingPayloads.tivePayload, ...readingFields.payloads },
+};
+
 
 function selectReadings(db: Db, where: SQL | undefined, orderBy: SQL, limit: number) {
+  return db
+    .select(readingFieldsWithTive)
+    .from(readings)
+    .innerJoin(devices, eq(devices.id, readings.deviceId))
+    .leftJoin(readingPayloads, eq(readingPayloads.readingId, readings.id))
+    .where(where)
+    .orderBy(orderBy)
+    .limit(limit);
+}
+
+export type ReadingView = Awaited<ReturnType<typeof selectReadings>>[number];
+export type ReadingSummary = Omit<ReadingView, 'payloads'> & {
+  payloads: Omit<ReadingView['payloads'], 'tive_payload'> | null;
+};
+
+function selectSummaries(db: Db, where: SQL | undefined, orderBy: SQL, limit: number) {
   return db
     .select(readingFields)
     .from(readings)
@@ -55,11 +77,9 @@ function selectReadings(db: Db, where: SQL | undefined, orderBy: SQL, limit: num
     .limit(limit);
 }
 
-export type ReadingView = Awaited<ReturnType<typeof selectReadings>>[number];
-
 /** The most recently stored readings first. */
-export function findReadings(db: Db, { limit }: { limit: number }): Promise<ReadingView[]> {
-  return query(() => selectReadings(db, undefined, desc(readings.id), limit));
+export function findReadings(db: Db, { limit }: { limit: number }): Promise<ReadingSummary[]> {
+  return query(() => selectSummaries(db, undefined, desc(readings.id), limit));
 }
 
 export async function findReadingByUuid(db: Db, uuid: string): Promise<ReadingView | undefined> {
@@ -73,11 +93,11 @@ export async function findDeviceByImei(db: Db, imei: string): Promise<{ id: numb
 }
 
 /** One device's readings, newest timestamp first. */
-export function findDeviceReadings(db: Db, deviceId: number, limit: number): Promise<ReadingView[]> {
-  return query(() => selectReadings(db, eq(readings.deviceId, deviceId), desc(readings.timestamp), limit));
+export function findDeviceReadings(db: Db, deviceId: number, limit: number): Promise<ReadingSummary[]> {
+  return query(() => selectSummaries(db, eq(readings.deviceId, deviceId), desc(readings.timestamp), limit));
 }
 
 /** One shipment's readings across devices, newest timestamp first. */
-export function findShipmentReadings(db: Db, shipmentId: string, limit: number): Promise<ReadingView[]> {
-  return query(() => selectReadings(db, eq(readings.shipmentId, shipmentId), desc(readings.timestamp), limit));
+export function findShipmentReadings(db: Db, shipmentId: string, limit: number): Promise<ReadingSummary[]> {
+  return query(() => selectSummaries(db, eq(readings.shipmentId, shipmentId), desc(readings.timestamp), limit));
 }

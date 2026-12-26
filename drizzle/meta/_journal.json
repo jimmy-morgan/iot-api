@@ -8,6 +8,20 @@
       "when": 1798158177924,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798301157623,
+      "tag": "0001_dead_letter_stage",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798304009419,
+      "tag": "0002_quarantine_body_altered",
+      "breakpoints": true
     }
   ]
 }

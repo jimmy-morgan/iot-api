@@ -36,6 +36,25 @@ describe('Tive clock check', () => {
   });
 });
 
+describe('Tive storability', () => {
+  const check = createTiveValidator();
+
+  it('rejects a NUL character in any field, naming its path', () => {
+    expect(check({ ...valid(), EntityName: 'BOX\u0000A' })).toBe(false);
+    expect(check.errors?.[0]).toMatchObject({ instancePath: '/EntityName', keyword: 'storable' });
+    expect(check({ ...valid(), Extra: { 'a\u0000b': 1 } })).toBe(false);
+    expect(check.errors?.[0]?.instancePath).toBe('/Extra/a\u0000b');
+  });
+
+  it('rejects negative accuracy and an over-long indexed shipment ID', () => {
+    const withAccuracy = (accuracy: Record<string, number>) => ({ ...valid(), Location: { ...valid().Location, Accuracy: accuracy } });
+    expect(check(withAccuracy({ Meters: -5 }))).toBe(false);
+    expect(check(withAccuracy({ Kilometers: -0.1 }))).toBe(false);
+    expect(check(withAccuracy({ Meters: 0 }))).toBe(true);
+    expect(check({ ...valid(), ShipmentId: 'x'.repeat(256) })).toBe(false);
+  });
+});
+
 describe('Tive validator', () => {
   it('accepts a valid sample', () => {
     expect(validateTive(valid())).toBe(true);
@@ -131,6 +150,12 @@ describe('PAXAFE location validator', () => {
     expect(validateLocation({ ...location(), battery_level: 87.5 })).toBe(false);
   });
 
+  it('holds accuracy to a non-negative PostgreSQL integer', () => {
+    expect(validateLocation({ ...location(), location_accuracy: -5 })).toBe(false);
+    expect(validateLocation({ ...location(), location_accuracy: 2_147_483_648 })).toBe(false);
+    expect(validateLocation({ ...location(), location_accuracy: 2_147_483_647 })).toBe(true);
+  });
+
   it('accepts the documented accuracy categories only', () => {
     expect(validateLocation({ ...location(), location_accuracy_category: 'Low' })).toBe(true);
     expect(validateLocation({ ...location(), location_accuracy_category: 'Excellent' })).toBe(false);
@@ -184,5 +209,29 @@ describe('PAXAFE sensor validator', () => {
   it('keeps device_id within the indexable length', () => {
     expect(validateSensor({ ...sensor(), device_id: '𝄞'.repeat(255) })).toBe(true);
     expect(validateSensor({ ...sensor(), device_id: '𝄞'.repeat(256) })).toBe(false);
+  });
+});
+
+describe('Tive storability limits', () => {
+  const check = createTiveValidator();
+  const nested = (depth: number) => JSON.parse(`{"Extra":${'['.repeat(depth)}${']'.repeat(depth)}}`) as object;
+
+  it('rejects an unpaired surrogate anywhere, naming its path', () => {
+    expect(check({ ...valid(), EntityName: 'BOX\ud800' })).toBe(false);
+    expect(check.errors?.[0]).toMatchObject({ instancePath: '/EntityName', keyword: 'storable' });
+    expect(check({ ...valid(), EntityName: 'Box \u{1F4E6}' })).toBe(true);
+  });
+
+  it('rejects nesting past 64 levels without overflowing the stack', () => {
+    expect(check({ ...valid(), ...nested(63) })).toBe(true);
+    expect(check({ ...valid(), ...nested(64) })).toBe(false);
+    expect(check.errors?.[0]?.message).toBe('must not nest more than 64 levels deep');
+    expect(check({ ...valid(), ...nested(200_000) })).toBe(false);
+  });
+
+  it('requires a non-negative account ID', () => {
+    expect(check({ ...valid(), AccountId: -1 })).toBe(false);
+    expect(check({ ...valid(), AccountId: -1e20 })).toBe(false);
+    expect(check({ ...valid(), AccountId: 0 })).toBe(true);
   });
 });

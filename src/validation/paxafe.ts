@@ -1,4 +1,4 @@
-import { createAjv, INDEXED_TEXT, loadSchema, STORABLE_TEXT, WIFI_ACCESS_POINT_COUNT } from './ajv.js';
+import { createAjv, INDEXED_TEXT, loadSchema, LOCATION_ACCURACY_METERS, STORABLE_TEXT, WIFI_ACCESS_POINT_COUNT } from './ajv.js';
 
 const sensorSchema = loadSchema('px-sensor-schema.json');
 const locationSchema = loadSchema('px-location-schema.json');
@@ -24,6 +24,7 @@ export const validateLocation = locationAjv.compile({
         ...deviceText,
         address: { properties: addressText },
         wifi_access_points: WIFI_ACCESS_POINT_COUNT,
+        location_accuracy: LOCATION_ACCURACY_METERS,
       },
     },
   ],

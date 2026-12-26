@@ -37,6 +37,10 @@ describe('classifyPersistError', () => {
   ])('classifies %s as retry', (_name, err) => {
     expect(classifyPersistError(err)).toBe('retry');
   });
+
+  it.each(['22003', '22P05', '22001', '54000'])('classifies SQLSTATE %s as permanent', (code) => {
+    expect(classifyPersistError(new DrizzleQueryError('insert ...', [], pgError(code)))).toBe('permanent');
+  });
 });
 
 describe('processor', () => {
@@ -114,6 +118,50 @@ describe('processor', () => {
       status: 'duplicate',
       reading_uuid: null,
     });
+  });
+});
+
+describe('processor dead letters', () => {
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+  function failingDb(error: Error) {
+    const rows: Record<string, unknown>[] = [];
+    const db = {
+      transaction: async () => {
+        throw new DrizzleQueryError('insert ...', [], error);
+      },
+      insert: () => ({
+        values: (row: Record<string, unknown>) => {
+          rows.push(row);
+          return { onConflictDoUpdate: () => ({ returning: async () => [{ uuid: 'dead-letter-uuid' }] }) };
+        },
+      }),
+    } as unknown as Db;
+    return { db, rows };
+  }
+
+  it('dead-letters a permanent data error at once instead of retrying', async () => {
+    const { db, rows } = failingDb(pgError('22003'));
+    const result = createProcessor({ db, logger })({ id: 'job-p', data: uniquePayload(), attemptsMade: 0, opts: { attempts: 5 } });
+    await expect(result).rejects.toBeInstanceOf(UnrecoverableError);
+    await expect(result).rejects.toThrow('persist_rejected');
+    expect(rows).toEqual([expect.objectContaining({ stage: 'dead_letter', reason: 'persist_rejected: 22003' })]);
+  });
+
+  it('retries a transient error before the last attempt without a dead letter', async () => {
+    const { db, rows } = failingDb(pgError('40001'));
+    const result = createProcessor({ db, logger })({ id: 'job-t', data: uniquePayload(), attemptsMade: 3, opts: { attempts: 5 } });
+    await expect(result).rejects.not.toBeInstanceOf(UnrecoverableError);
+    expect(rows).toEqual([]);
+  });
+
+  it('dead-letters a transient error on the last attempt', async () => {
+    const { db, rows } = failingDb(pgError('40001'));
+    const result = createProcessor({ db, logger })({ id: 'job-l', data: uniquePayload(), attemptsMade: 4, opts: { attempts: 5 } });
+    await expect(result).rejects.toThrow('persist_retries_exhausted');
+    expect(rows).toEqual([
+      expect.objectContaining({ stage: 'dead_letter', reason: 'persist_retries_exhausted: 40001' }),
+    ]);
   });
 });
 

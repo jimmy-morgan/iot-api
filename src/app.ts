@@ -14,6 +14,8 @@ import { createQuarantineQueue, QUARANTINE_QUEUE, type QuarantineQueue } from '.
 import { createQueue, jobOptions, TIVE_QUEUE, type TiveQueue } from './queue/tive-queue.js';
 import { healthRoutes } from './routes/health.js';
 import { inspectRoutes } from './routes/inspect.js';
+import { pipelineRoutes } from './routes/pipeline.js';
+import { createPipelineStats } from './lib/pipeline-stats.js';
 import { webhookRoutes } from './routes/webhook.js';
 
 export const BODY_LIMIT_BYTES = 1_048_576;
@@ -23,6 +25,8 @@ export interface AppDeps {
   rateLimitClient?: Redis;
   queueConnection?: Redis;
   readinessClient?: Redis;
+  /** Key prefix for the pipeline counters; tests give each app its own. */
+  statsPrefix?: string;
   queue?: TiveQueue;
   quarantineQueue?: QuarantineQueue;
   db?: Db;
@@ -108,7 +112,9 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
     });
   }
   await app.register(healthRoutes, { readinessClient, timeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS });
+  const stats = createPipelineStats(queueConnection, deps.statsPrefix);
   await app.register(webhookRoutes, {
+    stats,
     apiKey: config.TIVE_API_KEY,
     queue,
     quarantineQueue,
@@ -119,6 +125,14 @@ export async function buildApp(config: ApiConfig, deps: AppDeps = {}): Promise<F
     queue,
     db,
     valkeyTimeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS,
+  });
+  await app.register(pipelineRoutes, {
+    apiKey: config.TIVE_API_KEY,
+    queue,
+    db,
+    statsClient: readinessClient,
+    statsPrefix: deps.statsPrefix,
+    timeoutMs: config.VALKEY_COMMAND_TIMEOUT_MS,
   });
 
   return app;

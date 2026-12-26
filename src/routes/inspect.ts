@@ -6,7 +6,7 @@ import {
   findQuarantinedByUuid,
   markReplayed,
   updateQuarantineReason,
-  type QuarantineView,
+  type QuarantineSummary,
 } from '../db/quarantine.js';
 import {
   findDeviceByImei,
@@ -15,7 +15,7 @@ import {
   findReadings,
   findShipmentReadings,
 } from '../db/readings.js';
-import { webhookRateLimitHook } from '../plugins/rate-limit.js';
+import { inspectRateLimitHook } from '../plugins/rate-limit.js';
 import { enqueueTivePayload } from '../queue/enqueue.js';
 import { getJobStatus } from '../queue/job-status.js';
 import type { TiveQueue } from '../queue/tive-queue.js';
@@ -84,7 +84,7 @@ const readingSchema = {
     payloads: {
       type: ['object', 'null'],
       properties: {
-        tive_payload: freeObject,
+        tive_payload: { ...freeObject, description: 'Only on GET /api/readings/{uuid}; lists leave it out.' },
         paxafe_sensor: freeObject,
         paxafe_location: freeObject,
       },
@@ -113,7 +113,7 @@ const quarantineSchema = {
   type: 'object',
   properties: {
     uuid: { type: 'string' },
-    stage: { type: 'string', enum: ['validation', 'transform', 'conflict'] },
+    stage: { type: 'string', enum: ['validation', 'transform', 'conflict', 'dead_letter'] },
     reason: { type: 'string' },
     device_imei: nullableString,
     entry_time_epoch: { type: ['integer', 'null'] },
@@ -122,6 +122,7 @@ const quarantineSchema = {
     last_received_at: { type: 'string', format: 'date-time' },
     replayed_at: nullableDate,
     replay_job_id: nullableString,
+    body_altered: { type: ['string', 'null'], enum: ['sanitized', 'truncated', null] },
     body: {},
   },
 };
@@ -134,18 +135,19 @@ const uuidParams = {
 
 const NOT_FOUND = { error: 'not_found' };
 
-function serializeQuarantine(row: QuarantineView) {
+function serializeQuarantine<Row extends QuarantineSummary>(row: Row) {
   return {
     ...row,
     first_received_at: row.first_received_at.toISOString(),
     last_received_at: row.last_received_at.toISOString(),
     replayed_at: row.replayed_at?.toISOString() ?? null,
+    body_altered: row.body_altered ?? null,
   };
 }
 
 export async function inspectRoutes(fastify: FastifyInstance, options: InspectOptions): Promise<void> {
   const { db, queue } = options;
-  const onRequest = [createMarkApiKey(options.apiKey), webhookRateLimitHook(fastify), requireApiKey];
+  const onRequest = [createMarkApiKey(options.apiKey), inspectRateLimitHook(fastify), requireApiKey];
   const common = (tag: string, summary: string) => ({ tags: [tag], summary, security: SECURITY });
 
   fastify.get<{ Params: { job_id: string } }>(
@@ -240,7 +242,16 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
         ...common('quarantine', 'Rejected payloads, most recently received first'),
         querystring: limitQuery,
         response: {
-          200: { type: 'object', properties: { quarantined: { type: 'array', items: quarantineSchema } } },
+          200: {
+            type: 'object',
+            properties: {
+              quarantined: {
+                type: 'array',
+                description: 'Without `body`, which can be up to 1 MB; GET /api/quarantine/{uuid} returns it.',
+                items: quarantineSchema,
+              },
+            },
+          },
           ...errorSchemas(400, 401, 429, 503),
         },
       },
@@ -272,7 +283,8 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
         ...common('quarantine', 'Validate a quarantined payload again and queue it if it now passes'),
         description:
           'For payloads rejected under rules that have since changed, or transform failures fixed by a deploy. ' +
-          'Conflicts are not replayable: the stored reading wins and the conflicting one stays for review.',
+          'Conflicts are not replayable: the stored reading wins and the conflicting one stays for review. Neither is a ' +
+          'body the quarantine had to alter to store it (`body_altered`): replaying it would store data Tive never sent.',
         params: uuidParams,
         response: {
           202: {
@@ -288,6 +300,12 @@ export async function inspectRoutes(fastify: FastifyInstance, options: InspectOp
       const row = await findQuarantinedByUuid(db, request.params.uuid);
       if (!row) return reply.status(404).send(NOT_FOUND);
       if (row.stage === 'conflict') return reply.status(409).send({ error: 'not_replayable' });
+      if (row.body_altered) {
+        return reply.status(409).send({
+          error: 'body_altered',
+          message: `the stored body was ${row.body_altered} to be kept, so it isn't what Tive sent; correct and resend it`,
+        });
+      }
       if (!checkTive(row.body)) {
         const first = checkTive.errors?.[0];
         const message = first ? `${first.instancePath} ${first.message ?? ''}`.trim() : 'invalid';

@@ -139,11 +139,10 @@ describe('worker persistence acceptance', () => {
     }
   });
 
-  it('TC-16: rethrows other database errors as retryable and stops unmappable payloads as unrecoverable', async () => {
+  it('TC-16: dead-letters permanent database errors and stops unmappable payloads as unrecoverable', async () => {
     const retryable = uniquePayload();
     const dbError = await rejection(processPayload(retryable, { readingUuid: 'not-a-uuid' }));
-    expect(dbError).toBeInstanceOf(Error);
-    expect(dbError).not.toBeInstanceOf(UnrecoverableError);
+    expect(dbError).toEqual(new UnrecoverableError('persist_rejected'));
 
     const invalid = uniquePayload({ Battery: { Percentage: 150 } });
     const validationError = await rejection(processPayload(invalid));

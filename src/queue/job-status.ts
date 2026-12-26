@@ -12,7 +12,8 @@ export interface JobStatus {
 }
 
 // A retried database error's message embeds bound parameters, so only the worker's own codes are passed through.
-const PASSED_FAILURE_REASON = /^(paxafe_transform_failed|paxafe_validation_failed|persist_conflict:[a-z_]+)$/;
+const PASSED_FAILURE_REASON =
+  /^(paxafe_transform_failed|paxafe_validation_failed|persist_rejected|persist_retries_exhausted|persist_conflict:[a-z_]+)$/;
 
 type FinishedJob = Pick<Job, 'returnvalue' | 'failedReason'>;
 

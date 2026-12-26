@@ -4,7 +4,7 @@ import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadMigrateConfig } from '../../../src/config/env.js';
 import { createDb } from '../../../src/db/client.js';
-import { devices, readingPayloads, readings } from '../../../src/db/schema.js';
+import { devices, quarantinedPayloads, readingPayloads, readings } from '../../../src/db/schema.js';
 import { toPaxafe } from '../../../src/transform/tive-to-paxafe.js';
 import type { TivePayload } from '../../../src/transform/types.js';
 import { validateLocation, validateSensor } from '../../../src/validation/paxafe.js';
@@ -177,6 +177,19 @@ describe('worker processor with PostgreSQL', () => {
     expect(device).toEqual(before);
   });
 
+  it.each([
+    ['probe temperature', { ProbeTemperature: { Celsius: 4, Fahrenheit: 39.2 } }],
+    ['shipment', { ShipmentId: 'OTHER-SHIPMENT' }],
+    ['account', { AccountId: 999 }],
+  ])('treats a redelivery that differs only in %s as a conflict', async (_name, change) => {
+    const payload = uniquePayload({ ProbeTemperature: { Celsius: 9.94, Fahrenheit: 49.892 } } as never);
+    const { reading_uuid: readingUuid } = (await processPayload(payload)) as { reading_uuid: string };
+    await expect(processPayload({ ...payload, ...change } as TivePayload)).resolves.toMatchObject({
+      status: 'conflict',
+      reading_uuid: readingUuid,
+    });
+  });
+
   it('completes an identical redelivery as a plain duplicate', async () => {
     const payload = uniquePayload();
     const { reading_uuid: readingUuid } = (await processPayload(payload)) as { reading_uuid: string };
@@ -316,20 +329,23 @@ describe('worker processor with PostgreSQL', () => {
     });
   });
 
-  it('rethrows any other database error for BullMQ to retry', async () => {
+  it('dead-letters a data error PostgreSQL would raise on every attempt instead of retrying it', async () => {
     const payload = uniquePayload();
     const error = await processPayload(payload, { readingUuid: 'not-a-uuid' }).catch((err: unknown) => err);
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(UnrecoverableError);
+    expect(error).toEqual(new UnrecoverableError('persist_rejected'));
     await expectNoRows(payload);
   });
 
-  it('rolls back the reading and the device when the payloads row fails, and retries', async () => {
+  it('rolls back the reading and the device when the payloads row fails, and dead-letters the body', async () => {
     const payload = { ...uniquePayload(), EntityName: 'A571\u0000992' } as TivePayload;
     const error = await processPayload(payload).catch((err: unknown) => err);
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(UnrecoverableError);
+    expect(error).toEqual(new UnrecoverableError('persist_rejected'));
     await expectNoRows(payload);
+    const [row] = await db
+      .select()
+      .from(quarantinedPayloads)
+      .where(eq(quarantinedPayloads.deviceImei, payload.DeviceId));
+    expect(row).toMatchObject({ stage: 'dead_letter', reason: 'persist_rejected: 22P05' });
   });
 
   it('fails unrecoverably when a DTO fails PAXAFE validation, before touching the database', async () => {

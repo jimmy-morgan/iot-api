@@ -24,7 +24,7 @@ curl -s -H "x-api-key: $KEY" "$API/api/readings?limit=1" | jq '.readings[0].payl
 **Decisions worth knowing first** (detail under [Design decisions](#design-decisions)):
 
 - **Async ingestion.** The webhook validates, queues to Valkey and answers `202`, so a PostgreSQL outage doesn't fail Tive's deliveries. A worker transforms, validates against the unmodified PAXAFE schemas and stores.
-- **Nothing is silently dropped.** Schema violations answer `400`, and the body is kept in a quarantine that can be listed and replayed. A different payload for an already stored device and timestamp is kept as a `conflict` instead of overwriting.
+- **Nothing is silently dropped once it is durable.** Schema violations answer `400`, and the body is kept in a quarantine that can be listed and replayed. A different payload for an already stored device and timestamp is kept as a `conflict` instead of overwriting, and a job that can't be stored after its retries is kept as a `dead_letter`. The one window is between the `202` and the worker's write, where the payload lives only in Valkey: see [Valkey durability](#design-decisions) for how big that window is locally and on Render's free plan.
 - **Idempotent twice.** The job ID is a hash of the body, and `(device, timestamp)` is unique in the database.
 - **Data quality over pass-through.** Temperature sentinels (`327.67`, `-32768`) become `null` with a flag. A reading stamped more than a day ahead of the server clock is rejected, so a device with a bad clock can't freeze its own device record.
 - **Matches the PAXAFE examples exactly.** The Tive schema's example becomes the PAXAFE sensor and location examples field for field (tested), including `street: null`: the address is split from Tive's one-line text into locality, state, ZIP and country, and `full_address` keeps the original.
@@ -77,7 +77,7 @@ All variables are listed in `.env.example`. Each process requires only its own:
 | worker | `VALKEY_URL`, `VALKEY_PASSWORD`, `VALKEY_CONNECT_TIMEOUT_MS`, `POSTGRES_*`, `DATABASE_POOL_MAX`, `WORKER_CONCURRENCY` |
 | migrate | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSL` |
 
-`NODE_ENV` (default `production`) and `LOG_LEVEL` (default `info`) are optional everywhere. `JOB_ATTEMPTS` counts the first run, so `JOB_ATTEMPTS=6` is 1 run plus 5 retries with exponential backoff starting at `JOB_BACKOFF_MS`; it has no default. `VALKEY_PASSWORD` may be left unset for a Valkey without AUTH (such as Render Key Value on its private network), but not set blank. `POSTGRES_SSL=true` turns on TLS for managed databases that require it.
+`NODE_ENV` (default `production`) and `LOG_LEVEL` (default `info`) are optional everywhere. `JOB_ATTEMPTS` counts the first run, so `JOB_ATTEMPTS=6` is 1 run plus 5 retries with exponential backoff starting at `JOB_BACKOFF_MS`; it has no default. `VALKEY_PASSWORD` may be left unset for a Valkey without AUTH (such as Render Key Value on its private network), but not set blank. `POSTGRES_SSL=true` turns on TLS for managed databases that require it. `POSTGRES_STATEMENT_TIMEOUT_MS` (default 15000) and `POSTGRES_LOCK_TIMEOUT_MS` (default 5000) are server-side limits, so PostgreSQL itself cancels a stalled query or a wait on a locked row rather than leaving it to hold a worker or a pool connection; a canceled statement (SQLSTATE 57014 or 55P03) is retried like any transient error. Migrations run without them. `0` turns a limit off.
 
 ### API keys
 
@@ -92,7 +92,7 @@ npm run db:generate -- --name <change>   # after editing src/db/schema.ts
 npm run migrate                          # applies pending migrations (compose runs this as the migrate service)
 ```
 
-The schema is a single `0000_init` migration. It starts with `CREATE EXTENSION IF NOT EXISTS postgis`, so the database needs PostGIS available (RDS, Render, Neon and Supabase offer it), and the migration role must be allowed to create the extension: a superuser, the database owner on Render and Neon, or `rds_superuser` on RDS. Compose's database image includes PostGIS.
+The schema is `0000_init` plus small follow-ups (`0001_dead_letter_stage` adds the `dead_letter` quarantine stage, `0002_quarantine_body_altered` the `body_altered` column). It starts with `CREATE EXTENSION IF NOT EXISTS postgis`, so the database needs PostGIS available (RDS, Render, Neon and Supabase offer it), and the migration role must be allowed to create the extension: a superuser, the database owner on Render and Neon, or `rds_superuser` on RDS. Compose's database image includes PostGIS.
 
 ## Tests
 
@@ -159,7 +159,7 @@ The webhook answers before the worker runs, so these read-only endpoints show ov
 | `GET /api/devices/:imei/readings?limit=N` | `{ readings: [...] }`, that device's newest `timestamp` first |
 | `GET /api/shipments/:shipment_id/readings?limit=N` | `{ readings: [...] }`, that shipment's readings across devices, newest `timestamp` first (URL-encode the ID: Tive's contain `/`) |
 
-A reading holds its columns (including `probe_temperature`, `account_id`, `shipment_id` and `quality_flags`), `location` as GeoJSON from `ST_AsGeoJSON` (`null` without a fix), its `device` (`uuid`, `imei`, `name`, `provider`, `type`, `first_seen_at`, `last_seen_at`) and its `payloads` (`tive_payload`, `paxafe_sensor`, `paxafe_location`). A malformed job ID, UUID, IMEI or `limit` is 400 `validation_failed`, an unknown one 404 `{ "error": "not_found" }`, and an unreachable Valkey (jobs) or PostgreSQL (readings) 503. A failed job reports only the worker's own reason codes; anything else is `persist_failed`.
+A reading holds its columns (including `probe_temperature`, `account_id`, `shipment_id` and `quality_flags`), `location` as GeoJSON from `ST_AsGeoJSON` (`null` without a fix), its `device` (`uuid`, `imei`, `name`, `provider`, `type`, `first_seen_at`, `last_seen_at`) and its `payloads` (`paxafe_sensor`, `paxafe_location`, plus `tive_payload` on `GET /api/readings/:uuid` only: the raw body can be up to the 1 MB request limit, so the lists, which return up to 100 readings, leave it out; the PAXAFE documents are small and schema-bounded). A malformed job ID, UUID, IMEI or `limit` is 400 `validation_failed`, an unknown one 404 `{ "error": "not_found" }`, and an unreachable Valkey (jobs) or PostgreSQL (readings) 503. A failed job reports only the worker's own reason codes; anything else is `persist_failed`.
 
 ```sh
 curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/jobs/tive-<64 hex>
@@ -169,23 +169,40 @@ curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/devices/8632570
 curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/shipments/CL-13686%2FPHARMA-SHIP%2FCOLD-LOGISTICS/readings'
 ```
 
+### Pipeline health
+
+`GET /api/pipeline` (with the key) answers one view of the whole pipeline, each part checked on its own so the answer still comes back when one is out:
+
+| Field | Meaning |
+|---|---|
+| `status` | `operational` (Valkey, PostgreSQL and the worker all up), `degraded` (the webhook accepts, but readings would wait in the queue: PostgreSQL down or no worker heartbeat), `down` (Valkey unreachable, so the webhook can't accept) |
+| `components` | `api` (`accepting` / `not_accepting`), `valkey` and `postgres` (`connected` / `unreachable`), `worker` (`running` while its heartbeat, written every 5 s, is under 30 s old; `stale` otherwise) and `worker_last_seen_at` |
+| `counts` | `received` (202s), `rejected` (400s), `stored`, `duplicate`, `conflict` and `dead_letter`, with `counted_since` |
+| `stored_total`, `quarantined_total` | row counts in PostgreSQL, which survive a Valkey restart |
+| `queue` | `waiting`, `active`, `delayed` and `failed` jobs |
+| `latency_ms` | p95 webhook response time for accepted payloads (from the moment the request arrives, so auth, parsing and validation count) and p95 time from accepted to stored for new readings (duplicates and conflicts left out), over the last 500 of each |
+| `valkey_memory` | Valkey's `used_bytes`, `max_bytes` and `used_ratio` from `INFO memory`; past 0.9 the status is *degraded*, since a full Valkey refuses new jobs |
+
+The route checks the key and then a limit kept in the API process (120 a minute), not the Valkey-backed limiter the other routes use: that one fails closed, and would turn a Valkey outage into a 503 instead of a report of it. The counters and latency samples live in Valkey under `pipeline:*`, written fire-and-forget so they never slow a webhook or a job, and start over when Valkey loses its data. A byte-identical redelivery is answered from its existing job, so it counts as received without being processed again.
+
 ### Quarantine
 
-Nothing that reaches the API with a valid key is dropped without a trace. Three stages land in `quarantined_payloads`:
+Nothing that reaches the API with a valid key is dropped without a trace. Four stages land in `quarantined_payloads`:
 
 | `stage` | When | Replayable |
 |---|---|---|
 | `validation` | The webhook answered 400 | yes |
 | `transform` | The worker couldn't map the payload or its PAXAFE documents failed the PAXAFE schemas (the job fails as `paxafe_transform_failed` / `paxafe_validation_failed`) | yes |
 | `conflict` | A reading for the same device and timestamp is already stored with different values; the stored one wins | no |
+| `dead_letter` | The worker couldn't store a valid reading: PostgreSQL refused the data itself (a data exception or program limit, `persist_rejected`), or a transient error outlasted every retry (`persist_retries_exhausted`) | yes |
 
 A body is stored once per stage: a repeat delivery increments `receive_count` and moves `last_received_at` instead of adding a row.
 
 | Route | Answer |
 |---|---|
-| `GET /api/quarantine?limit=N` | `{ quarantined: [...] }`, newest `last_received_at` first; each has `uuid`, `stage`, `reason`, `device_imei`, `entry_time_epoch`, `receive_count`, `first_received_at`, `last_received_at`, `replayed_at`, `replay_job_id` and `body` |
-| `GET /api/quarantine/:uuid` | one entry |
-| `POST /api/quarantine/:uuid/replay` | Validates the stored body again; 202 `{ status, job_id }` and the entry records the job when it now passes (after a rule change, or a deploy that fixes a transform failure), 400 `validation_failed` with the current reason when it still fails, 409 `not_replayable` for a conflict, 404 when unknown |
+| `GET /api/quarantine?limit=N` | `{ quarantined: [...] }`, newest `last_received_at` first; each has `uuid`, `stage`, `reason`, `device_imei`, `entry_time_epoch`, `receive_count`, `first_received_at`, `last_received_at`, `replayed_at`, `replay_job_id` and `body_altered`, but not `body`: a stored body can be up to the 1 MB request limit, so 100 of them could be 100 MB |
+| `GET /api/quarantine/:uuid` | one entry, with its `body` |
+| `POST /api/quarantine/:uuid/replay` | Validates the stored body again; 202 `{ status, job_id }` and the entry records the job when it now passes (after a rule change, or a deploy that fixes a transform failure), 400 `validation_failed` with the current reason when it still fails, 409 `not_replayable` for a conflict, 409 `body_altered` for a body the quarantine had to change to store it, 404 when unknown |
 
 A corrected payload is simply sent to the webhook again; the quarantined original stays as the record of what arrived.
 
@@ -211,7 +228,7 @@ With `QUEUE_UI_ENABLED=true` (the default in `.env.example` and compose) the que
 | `light_level` | `Light.Lux` | 1 decimal |
 | `accelerometer.x/y/z/magnitude` | `Accelerometer.X/Y/Z/G` | 3 decimals; `null` without an `Accelerometer` |
 | `latitude` / `longitude` | `Location.Latitude` / `Longitude` | as received |
-| `location_accuracy` | `Location.Accuracy.Meters`, else `Kilometers × 1000` | integer |
+| `location_accuracy` | `Location.Accuracy.Meters`, else `Kilometers × 1000`, else `Miles × 1609.344` | integer |
 | `location_accuracy_category` | the accuracy in meters | `High` ≤ 100 m, `Medium` ≤ 1000 m, `Low` above, `null` without one |
 | `location_source` | `Location.LocationMethod` | `gps`→`GPS`, `wifi`→`WiFi`, `cell`→`Cellular` (case and whitespace ignored), else `null` |
 | `address` | `Location.FormattedAddress` | split best-effort into `locality`, `state`, `postal_code` and `country`; `street` is `null`, as in the PAXAFE example; `full_address` is always the original text; `null` without one |
@@ -220,7 +237,7 @@ With `QUEUE_UI_ENABLED=true` (the default in `.env.example` and compose) the que
 | `wifi_access_points` | `Location.WifiAccessPointUsedCount` | |
 | `altitude`, `tilt`, `box_open`, `cellular_network_type`, `cellular_operator` | | `null` (Tive doesn't send them) |
 
-Rounding is half away from zero (`-0.5625` → `-0.563`, as in the PAXAFE example). Zeros stay zeros and missing readings are `null`.
+Rounding is half away from zero on the number as written in decimal (`-0.5625` → `-0.563`, as in the PAXAFE example, and `10.075` → `10.08`, although binary floating point stores it as `10.07499…`). Zeros stay zeros and missing readings are `null`.
 
 Beyond the PAXAFE documents the reading keeps `probe_temperature` (`ProbeTemperature`, same rules as `temperature`), `account_id` (`AccountId`), `shipment_id` (`ShipmentId`, else `Shipment.Id`) and `quality_flags`.
 
@@ -231,7 +248,7 @@ Beyond the PAXAFE documents the reading keeps `probe_temperature` (`ProbeTempera
 - **`devices`**: one row per tracker. `imei` (Tive `DeviceId`, PAXAFE `device_imei`) is unique. `name` (Tive `DeviceName`, PAXAFE `device_id`, at most 255 characters, checked by `ck_devices_name_length`), `provider` and `type` come from the newest reading: they change only when a reading's `timestamp` is strictly newer than `last_seen_at`, so a late or duplicate delivery never overwrites them. `first_seen_at` and `last_seen_at` are the earliest and latest reading's `timestamp`.
 - **`readings`**: one row per Tive payload, referencing its device. It holds the sensor values (`temperature`, `probe_temperature`, `humidity`, `light_level`, `accelerometer_*`), the location (`latitude`, `longitude`, `location_accuracy`, `location_accuracy_category`, `location_source`, `full_address`), the device status (`battery_level`, `cellular_dbm`, `wifi_access_points`), the context (`account_id`, `shipment_id`) and `quality_flags` (`text[]`). `location` is a PostGIS `geography(Point, 4326)` generated from `longitude` and `latitude` (null when either is), with the GiST index `ix_readings_location` for radius queries such as `ST_DWithin(location, ST_MakePoint(lon, lat)::geography, metres)`. `(device_id, timestamp)` is unique (idempotency) and also serves per-device time series; the partial indexes `ix_readings_shipment_ts` and `ix_readings_account_ts` serve per-shipment and per-account time series.
 - **`reading_payloads`**: one row per reading, written in the same transaction: `tive_payload` (the Tive body as accepted, unrounded), and `paxafe_sensor` and `paxafe_location` (the two PAXAFE documents as validated). It is kept apart from `readings` so the time-series rows stay narrow and the JSON can be purged or archived on its own.
-- **`quarantined_payloads`**: one row per distinct rejected body and stage (`uq_quarantined_payloads_stage_body` on `stage` and the body's SHA-256): `reason`, the `body` as `jsonb` (U+0000, which PostgreSQL can't store, replaced by U+FFFD), `device_imei` and `entry_time_epoch` when the body has usable ones, `receive_count`, `first_received_at` / `last_received_at`, and `replayed_at` / `replay_job_id` once replayed.
+- **`quarantined_payloads`**: one row per distinct rejected body and stage (`uq_quarantined_payloads_stage_body` on `stage` and the SHA-256 of the body as received, taken before any cleanup, so two deliveries that differ only in what was cleaned stay two rows): `reason`, the `body` as `jsonb` (U+0000 and unpaired surrogates, which PostgreSQL can't store, replaced by U+FFFD; a body nested past 64 levels keeps only its top-level fields), `body_altered` (`sanitized` or `truncated` when either happened, so the stored body isn't what was sent and replay refuses it), `device_imei` and `entry_time_epoch` when the body has usable ones, `receive_count`, `first_received_at` / `last_received_at`, and `replayed_at` / `replay_job_id` once replayed.
 
 In every table:
 
@@ -243,14 +260,17 @@ In every table:
 
 - **Asynchronous ingestion.** The API answers `202` once the job is in Valkey; the worker does the database work. Bursts and PostgreSQL outages are absorbed by the queue instead of turning into webhook failures.
 - **Idempotency in two places.** The job ID is `tive-` + SHA-256 of `DeviceId|EntryTimeEpoch|SHA-256(body)`, so an identical redelivery of a queued or completed reading is a no-op, and a redelivery of a *failed* job requeues it with a fresh retry budget. The worker inserts with `ON CONFLICT (device_id, timestamp) DO NOTHING`, so a reading that outlived job retention is stored once and its job completes as `duplicate`. Completed jobs are kept 24 hours or until the newest 1000, whichever removes them first.
-- **Conflicts are surfaced, not swallowed.** First write wins, but because the body is part of the job ID, a *different* payload for an already stored device and timestamp reaches the worker. It compares the PAXAFE documents it would write with the stored ones (`jsonb` equality, so key order doesn't matter): equal is a `duplicate`, different is a `conflict`, logged as a warning, quarantined with the winning reading's UUID and reported by the job.
+- **Conflicts are surfaced, not swallowed.** First write wins, but because the body is part of the job ID, a *different* payload for an already stored device and timestamp reaches the worker. It compares the PAXAFE documents it would write with the stored ones (`jsonb` equality, so key order doesn't matter), and the stored metadata the documents don't carry (`probe_temperature`, `account_id`, `shipment_id`, `quality_flags`): all equal is a `duplicate`, anything different is a `conflict`, logged as a warning, quarantined with the winning reading's UUID and reported by the job.
 - **Quarantine instead of loss.** A 400 still tells Tive the payload is wrong, but in cold chain a temperature reading thrown away because one field arrived as `"10.5"` is a compliance gap. The API hands rejected bodies to the worker through their own queue, so the webhook still never needs PostgreSQL; the hand-off is best effort and the 400 says whether it happened. Seconds-valued timestamps and string numbers are quarantined rather than guessed at: converting them silently would hide a firmware or integration fault, and replay covers the case where a rule is later relaxed.
 - **Precision follows the PAXAFE contract.** The PAXAFE schemas state the precision of each field and type `location_accuracy` and `battery_level` as integers, so the documents sent downstream are rounded to match and validated against the unmodified schemas. The raw Tive body keeps the full values. The one loosening is inbound: a fractional `Battery.Percentage`, which the Tive schema types as an integer, is accepted and rounded rather than rejecting the whole reading with its temperature.
-- **Retries.** Database errors are retried with exponential backoff. Mapping or PAXAFE validation failures and `uuid` collisions on `devices` or `readings` are unrecoverable and go straight to the failed list (kept 7 days, up to 5000); the first two are also quarantined. If the quarantine write itself fails, the job is retried rather than failed, so the payload isn't lost.
+- **Retries.** Transient database errors are retried with exponential backoff; on the last attempt the payload is quarantined as a `dead_letter` before the job fails, so it outlives the failed list (kept 7 days, up to 5000). Errors that would fail the same way every time (SQLSTATE class 22 data exceptions and 54000 program limits) skip the retries and are dead-lettered at once. Mapping or PAXAFE validation failures are quarantined as `transform`. If the quarantine write itself fails, the job is retried while attempts remain. When PostgreSQL is down for the last attempt too, the job lands in Valkey's failed set with no row anywhere; a reconciler in the worker reads that whole set every minute (in pages, one pass at a time) and writes each such job to the quarantine as a `dead_letter`, counting it in the pipeline's dead letters. Each failure is claimed first with its own expiring Valkey key (`SET NX`), so two workers can't both write it; a process that dies between the write and the claim's confirmation could count a delivery twice, which is the one gap a PostgreSQL-side recovery ID would close. It doesn't remove the job: a redelivery may have just moved it back to waiting, and retention removes it anyway.
+
+  **The limits of that guarantee.** BullMQ trims the failed set by age (7 days) and count (5,000, oldest first), so a failure is lost if PostgreSQL stays down past 7 days or more than 5,000 failures pile up before it's back, and on Render's free Key Value, if Valkey restarts. Failures pile up slowly in practice: while PostgreSQL is down the watchdog pauses the workers, so jobs wait in the queue instead of failing; only the jobs already running when it went down fail. Those bounds are kept on purpose: with `noeviction`, a failed set allowed to grow without limit would eventually fill Valkey, and a full Valkey refuses new jobs (the webhook answers 503). Pipeline health shows Valkey's memory against its limit and reports *Degraded* past 90%.
+- **Storable by construction.** Validation also rejects what PostgreSQL could never store, so it never reaches the retry loop: U+0000 or an unpaired UTF-16 surrogate anywhere in the body (the raw body is `jsonb`), nesting deeper than 64 levels (checked first and without recursion, so a deep body is a 400 rather than a stack overflow; its quarantine row keeps only the top-level fields, cut down before the body is handed to the quarantine queue, since BullMQ serializes it with `JSON.stringify`), a negative `AccountId`, a negative location accuracy or one beyond the `integer` column (checked again after kilometers become meters), and indexed text over 255 characters (`DeviceName`, shipment IDs).
 - **Worker watchdog.** Every 5 s the worker process checks PostgreSQL and Valkey; while either is down it pauses its two workers (readings and quarantine), so an outage leaves jobs waiting in their queues instead of spending their retries. The pause is local to the process (`worker.pause(true)`), not a queue-wide flag, which would need the Valkey that may be down.
-- **Authentication and rate limiting.** The key is compared as a SHA-256 digest with `crypto.timingSafeEqual`, so neither its content nor its length leaks through timing. Rate limits are stored in Valkey and shared across API instances; the valid key has its own bucket, while missing and wrong keys share the caller's IP bucket, so guessing keys can't spread across buckets. When Valkey is unreachable the limiter fails closed with 503. Behind a load balancer, set `TRUST_PROXY` to its hop count or CIDRs, not `true`: `true` takes the left-most `X-Forwarded-For` entry, which the client controls, so a key guesser could rotate it to dodge the IP bucket.
-- **Valkey durability.** Valkey runs with AOF `appendfsync everysec`, so a Valkey crash can lose up to about 1 second of already-acknowledged jobs; Tive's redeliveries are deduplicated safely. `maxmemory-policy noeviction` makes a full Valkey refuse writes (503) rather than silently drop queued jobs.
-- **Logs.** Structured JSON from Pino with request IDs; the `x-api-key` and `authorization` headers are redacted and payloads are never logged.
+- **Authentication and rate limiting.** The key is compared as a SHA-256 digest with `crypto.timingSafeEqual`, so neither its content nor its length leaks through timing. Rate limits are stored in Valkey and shared across API instances; the valid key has its own bucket for the webhook and a separate one for the read and replay routes, so job-status polling can't spend the webhook's quota; missing and wrong keys share the caller's IP bucket, so guessing keys can't spread across buckets. When Valkey is unreachable the limiter fails closed with 503. Behind a load balancer, set `TRUST_PROXY` to its hop count or CIDRs, not `true`: `true` takes the left-most `X-Forwarded-For` entry, which the client controls, so a key guesser could rotate it to dodge the IP bucket.
+- **Valkey durability.** Locally, Valkey runs with AOF `appendfsync everysec`, so a Valkey crash can lose up to about 1 second of already-acknowledged jobs; Tive's redeliveries are deduplicated safely. `maxmemory-policy noeviction` makes a full Valkey refuse writes (503) rather than silently drop queued jobs. **The Render deployment is weaker:** free Render Key Value has no persistence, so a restart loses every job still queued, which on a demo means readings accepted while the service was asleep or busy. A paid Key Value instance with persistence closes that to the local guarantee. In production I'd go further and write an ingestion journal row to PostgreSQL in the webhook (one insert, keyed by the job ID) before answering `202`, with the worker marking it done; a sweeper re-enqueues anything left pending, so a Valkey loss can't lose a reading. That trades the webhook's independence from PostgreSQL for a hard durability guarantee, which cold chain usually wants.
+- **Logs.** Structured JSON from Pino with request IDs; the `x-api-key` and `authorization` headers are redacted and payloads are never logged. A database error is logged by its type and SQLSTATE only, never its message: a Drizzle query error's message holds the SQL and its bound parameters, which are payload contents. That holds in the worker, the reconciler and the API's error handler.
 - **Stack.** Fastify 5, PostgreSQL 18 (native `uuidv7()`, transactional DDL for migrations) with PostGIS, Drizzle ORM (typed schema with SQL migrations that run without the CLI in production), BullMQ on Valkey 8.1 (the open-source Redis fork, backing both the queues and the shared rate limiter), Ajv against the provided JSON Schemas, and Node 26.
 
 ## Deployment
@@ -261,7 +281,7 @@ In every table:
 2. When prompted, set `API_URL` on `iot-sender` to the API's `https://…onrender.com` URL.
 3. Apply. `TIVE_API_KEY` on `iot-api` is generated, and the sender gets the same value as its `API_KEY`. Hand reviewers that key, and the sender's generated `SENDER_PASSWORD` from the `iot-sender` environment tab.
 
-The free web plan has no background workers, so the API runs with `WORKER_IN_PROCESS=true` (the worker keeps its own pool and Valkey connection inside the same process) and `MIGRATE_ON_START=true`. Free services sleep after 15 minutes idle, so the first request after that takes about a minute, and queued jobs wait until the service wakes. On a paid plan, split the worker into its own service running `node dist/worker.js`, run `node dist/db/migrate.js` as the pre-deploy command, and drop both flags.
+The free web plan has no background workers, so the API runs with `WORKER_IN_PROCESS=true` (the worker keeps its own pool and Valkey connection inside the same process) and `MIGRATE_ON_START=true`. Free services sleep after 15 minutes idle, so the first request after that takes about a minute, and queued jobs wait until the service wakes. Free Key Value keeps nothing across a restart (see [Valkey durability](#design-decisions)), and a free Render Postgres database expires 30 days after it is created. On a paid plan, split the worker into its own service running `node dist/worker.js`, run `node dist/db/migrate.js` as the pre-deploy command, and drop both flags.
 
 Any host that runs a container works the same way: the image's default command is the API, `node dist/worker.js` the worker and `node dist/db/migrate.js` the migration. With a managed PostgreSQL that requires TLS (Neon, Supabase), set `POSTGRES_SSL=true`; with a hosted Redis that requires AUTH, set `VALKEY_PASSWORD` or use a `rediss://` URL.
 
@@ -271,7 +291,7 @@ Any host that runs a container works the same way: the image's default command i
 - **Retention.** `readings` grows linearly with devices × reporting rate. The next step is range-partitioning by `timestamp` (monthly), or TimescaleDB, so old partitions can be detached, archived and dropped; `reading_payloads` can be purged sooner, since every value it holds is also in `readings` or reproducible from `tive_payload`.
 - **Tenancy.** `account_id` is stored and indexed. Mapping each API key to an account (and checking that a payload's `AccountId` matches its key) would make the inspection endpoints tenant-scoped.
 - **Alerting.** Temperature excursions belong downstream of storage: a consumer of committed readings (an outbox table or logical replication) comparing each reading with the shipment's range, skipping readings flagged as sentinels.
-- **Observability.** The logs carry request IDs and job IDs; the natural additions are metrics (queue depth, job latency, quarantine rate by stage and reason) and alerting on a rising quarantine rate, which is the earliest sign that a device or Tive changed format.
+- **Observability.** The logs carry request IDs and job IDs, and `GET /api/pipeline` gives a live summary (component health, counts, queue depth, p95 latencies). The next step is exporting those as Prometheus or OpenTelemetry metrics with history, adding quarantine rate by stage and reason, and alerting on a rising quarantine rate, which is the earliest sign that a device or Tive changed format.
 
 ## Assumptions
 

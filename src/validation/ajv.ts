@@ -9,8 +9,10 @@ const addFormats = addFormatsModule as unknown as typeof addFormatsModule.defaul
 
 export type JsonSchema = AnySchemaObject;
 
-// wifi_access_points is a PostgreSQL integer column; a count outside it could never be stored.
-export const WIFI_ACCESS_POINT_COUNT = { minimum: 0, maximum: 2_147_483_647 } as const;
+// wifi_access_points and location_accuracy are PostgreSQL integer columns; a value outside them could never be stored.
+export const PG_INTEGER_MAX = 2_147_483_647;
+export const WIFI_ACCESS_POINT_COUNT = { minimum: 0, maximum: PG_INTEGER_MAX } as const;
+export const LOCATION_ACCURACY_METERS = { minimum: 0, maximum: PG_INTEGER_MAX } as const;
 
 // PostgreSQL text columns reject U+0000, so a string holding one could never be stored.
 export const STORABLE_TEXT = { pattern: '^[^\\u0000]*$' } as const;

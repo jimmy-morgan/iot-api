@@ -9,7 +9,8 @@ const migrationsFolder = fileURLToPath(new URL('../../drizzle', import.meta.url)
 
 export async function runMigrations(config: MigrateConfig): Promise<void> {
   const logger = pino(loggerOptions(config.LOG_LEVEL));
-  const { db, pool } = createDb({ ...config, DATABASE_POOL_MAX: 1 }, logger);
+  // A migration may rewrite a table, so it runs without the statement and lock limits.
+  const { db, pool } = createDb({ ...config, DATABASE_POOL_MAX: 1 }, logger, { timeouts: false });
   try {
     await migrate(db, { migrationsFolder });
     logger.info({ database: config.POSTGRES_DB }, 'migrations applied');

@@ -1,0 +1,2 @@
+ALTER TABLE "quarantined_payloads" DROP CONSTRAINT "ck_quarantined_payloads_stage";--> statement-breakpoint
+ALTER TABLE "quarantined_payloads" ADD CONSTRAINT "ck_quarantined_payloads_stage" CHECK ("quarantined_payloads"."stage" IN ('validation', 'transform', 'conflict', 'dead_letter'));

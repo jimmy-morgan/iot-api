@@ -4,6 +4,7 @@ import { webhookRateLimitHook } from '../plugins/rate-limit.js';
 import { enqueueTivePayload } from '../queue/enqueue.js';
 import { enqueueQuarantine, type QuarantineQueue } from '../queue/quarantine-queue.js';
 import type { TiveQueue } from '../queue/tive-queue.js';
+import { INGEST_LATENCY_KEY, type PipelineStats } from '../lib/pipeline-stats.js';
 import type { TivePayload } from '../transform/types.js';
 import { checkTive, tiveDocSchema } from '../validation/tive.js';
 import { errorSchemas, SECURITY } from './openapi.js';
@@ -13,6 +14,7 @@ export interface WebhookOptions {
   queue: TiveQueue;
   quarantineQueue: QuarantineQueue;
   enqueueTimeoutMs: number;
+  stats?: PipelineStats;
 }
 
 // Fastify's built-in text/plain parser would otherwise turn a non-JSON body into a 400 instead of a 415.
@@ -72,10 +74,14 @@ export async function webhookRoutes(fastify: FastifyInstance, options: WebhookOp
           request.log,
         );
         request.log.info({ reason, quarantined }, 'tive payload rejected');
+        options.stats?.increment('rejected');
         return reply.status(400).send({ error: 'validation_failed', message: reason, quarantined });
       }
       const jobId = await enqueueTivePayload(options.queue, request.body, options.enqueueTimeoutMs);
       request.log.info({ job_id: jobId }, 'tive payload accepted');
+      options.stats?.increment('received');
+      // From the moment the request arrived, so auth, the rate limit, parsing and validation are included.
+      options.stats?.recordLatency(INGEST_LATENCY_KEY, reply.elapsedTime);
       return reply.status(202).send({ status: 'accepted', job_id: jobId });
     },
   );

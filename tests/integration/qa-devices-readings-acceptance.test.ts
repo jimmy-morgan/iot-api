@@ -278,7 +278,7 @@ describe('worker stores devices, readings and reading_payloads', () => {
     expect(index.rows[0]?.indexdef).toMatch(/USING gist \(location\)/);
   });
 
-  it('TC-8: a failing payloads insert rolls back the reading and the device change, and the job is retried', async () => {
+  it('TC-8: a failing payloads insert rolls back the reading and the device change, and the job is dead-lettered', async () => {
     const older = uniquePayload({ DeviceName: 'QA-BEFORE' });
     await processPayload(older);
     const before = await rowsFor(older.DeviceId);
@@ -287,8 +287,7 @@ describe('worker stores devices, readings and reading_payloads', () => {
     const newer = { ...older, DeviceName: 'QA-AFTER', EntityName: 'qa\u0000entity', EntryTimeEpoch: older.EntryTimeEpoch + 60_000 };
     const error = await processPayload(newer).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(UnrecoverableError);
+    expect(error).toEqual(new UnrecoverableError('persist_rejected'));
     const after = await rowsFor(older.DeviceId);
     expect(after.readings).toHaveLength(1);
     expect(after.payloads).toHaveLength(1);
@@ -297,7 +296,7 @@ describe('worker stores devices, readings and reading_payloads', () => {
 });
 
 describe('inspection endpoints', () => {
-  it('TC-9: every inspection endpoint is 401 without the key or with a wrong one, and shares the webhook rate limit', async () => {
+  it('TC-9: every inspection endpoint is 401 without the key or with a wrong one, and has its own rate limit', async () => {
     const routes = [
       `/api/jobs/tive-${'0'.repeat(64)}`,
       '/api/readings',
@@ -323,7 +322,11 @@ describe('inspection endpoints', () => {
         });
         expect(sent.statusCode).toBe(202);
       }
-      const response = await limited.app.inject({ method: 'GET', url: '/api/readings', headers: { 'x-api-key': API_KEY } });
+      // Status polling must not spend the webhook's quota, nor the other way around.
+      const read = () => limited.app.inject({ method: 'GET', url: '/api/readings', headers: { 'x-api-key': API_KEY } });
+      expect((await read()).statusCode).toBe(200);
+      expect((await read()).statusCode).toBe(200);
+      const response = await read();
       expect(response.statusCode).toBe(429);
       expect(response.headers['retry-after']).toBeDefined();
     } finally {

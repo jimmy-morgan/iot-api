@@ -26,8 +26,9 @@ export type PersistResult =
 const fromNewerReading = (column: AnyPgColumn) =>
   sql`CASE WHEN excluded.last_seen_at > ${devices.lastSeenAt} THEN excluded.${sql.identifier(column.name)} ELSE ${column} END`;
 
-// First write wins. A redelivery that maps to the same PAXAFE documents is a plain duplicate; one that
-// doesn't is a different reading claiming the same device and time, which is kept for review.
+// First write wins. A redelivery that maps to the same PAXAFE documents and the same stored metadata (probe
+// temperature, account, shipment, quality flags) is a plain duplicate; anything else is a different reading
+// claiming the same device and time, which is kept for review.
 async function resolveExisting(
   tx: Transaction,
   deviceId: number,
@@ -37,7 +38,11 @@ async function resolveExisting(
     .select({
       uuid: readings.uuid,
       same: sql<boolean | null>`${readingPayloads.paxafeSensor} = ${JSON.stringify(input.payloads.paxafeSensor)}::jsonb
-        AND ${readingPayloads.paxafeLocation} = ${JSON.stringify(input.payloads.paxafeLocation)}::jsonb`,
+        AND ${readingPayloads.paxafeLocation} = ${JSON.stringify(input.payloads.paxafeLocation)}::jsonb
+        AND ${readings.probeTemperature} IS NOT DISTINCT FROM ${input.reading.probeTemperature ?? null}::double precision
+        AND ${readings.accountId} IS NOT DISTINCT FROM ${input.reading.accountId ?? null}::bigint
+        AND ${readings.shipmentId} IS NOT DISTINCT FROM ${input.reading.shipmentId ?? null}::text
+        AND to_jsonb(${readings.qualityFlags}) = ${JSON.stringify(input.reading.qualityFlags ?? [])}::jsonb`,
     })
     .from(readings)
     .leftJoin(readingPayloads, eq(readingPayloads.readingId, readings.id))

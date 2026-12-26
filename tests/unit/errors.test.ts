@@ -93,3 +93,24 @@ describe('errorHandler', () => {
     expect(response.json()).toEqual({ error: 'internal_error' });
   });
 });
+
+describe('loggableError', () => {
+  it('keeps only the type and SQLSTATE of a database error, whose message holds bound parameters', async () => {
+    const { loggableError } = await import('../../src/lib/errors.js');
+    class DrizzleQueryError extends Error {
+      query = 'insert into readings ...';
+      params = ['SHIP-SECRET', 40.8];
+    }
+    const err = Object.assign(new DrizzleQueryError('Failed query: insert ... params: SHIP-SECRET,40.8'), {
+      cause: Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+    });
+    expect(loggableError(err)).toEqual({ type: 'DrizzleQueryError', code: '57014' });
+    expect(loggableError(Object.assign(new Error('value too long'), { code: '22001' }))).toEqual({ type: 'Error', code: '22001' });
+  });
+
+  it('keeps the message and stack of any other error', async () => {
+    const { loggableError } = await import('../../src/lib/errors.js');
+    expect(loggableError(new TypeError('boom'))).toMatchObject({ type: 'TypeError', message: 'boom', stack: expect.any(String) });
+    expect(loggableError(Object.assign(new Error('socket'), { code: 'ECONNREFUSED' }))).toMatchObject({ message: 'socket', code: 'ECONNREFUSED' });
+  });
+});

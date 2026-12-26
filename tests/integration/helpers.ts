@@ -35,6 +35,7 @@ export interface TestApp {
   queueName: string;
   quarantineQueueName: string;
   nameSpace: string;
+  statsPrefix: string;
   /** Removes the queue and rate-limit keys this app created, then closes it. */
   cleanup(): Promise<void>;
 }
@@ -50,7 +51,8 @@ export async function buildTestApp(
   const queueName = `tive-test-${id}`;
   const quarantineQueueName = `tive-quarantine-test-${id}`;
   const nameSpace = `iot-api-rl-test-${id}:`;
-  const app = await buildApp(config, { queueName, quarantineQueueName, rateLimitNameSpace: nameSpace, ...deps });
+  const statsPrefix = `pipeline-test-${id}`;
+  const app = await buildApp(config, { queueName, quarantineQueueName, rateLimitNameSpace: nameSpace, statsPrefix, ...deps });
   await app.ready();
   if (waitForValkey) {
     const { rateLimitClient, queueConnection, readinessClient } = app.clients;
@@ -62,13 +64,18 @@ export async function buildTestApp(
     queueName,
     quarantineQueueName,
     nameSpace,
+    statsPrefix,
     async cleanup() {
       if (waitForValkey) {
         const { rateLimitClient, queue, quarantineQueue } = app.clients;
         for (const created of [queue, quarantineQueue]) {
           if (typeof created.obliterate === 'function') await created.obliterate({ force: true });
         }
-        const keys = await rateLimitClient.keys(`${nameSpace}*`);
+        const keys = [
+          ...(await rateLimitClient.keys(`${nameSpace}*`)),
+          ...(await rateLimitClient.keys(`${statsPrefix}:*`)),
+          ...(await rateLimitClient.keys(`${queueName}:recovered:*`)),
+        ];
         if (keys.length > 0) await rateLimitClient.del(...keys);
       }
       await app.close();

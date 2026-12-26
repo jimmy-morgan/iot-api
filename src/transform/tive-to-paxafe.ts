@@ -37,10 +37,18 @@ export const ACCURACY_CATEGORY_LIMITS: readonly [AccuracyCategory, number][] = [
   ['Medium', 1000],
 ];
 
-/** Rounds half away from zero, so -0.5625 becomes -0.563 as in the PAXAFE example, and never returns -0. */
+/** Moves the decimal point in a number's shortest decimal form, which multiplying by 10ⁿ in binary can't do exactly. */
+function shift(value: number, places: number): number {
+  const [mantissa, exponent = '0'] = String(value).split('e');
+  return Number(`${mantissa}e${Number(exponent) + places}`);
+}
+
+/**
+ * Rounds half away from zero on the number as written in decimal, so 10.075 becomes 10.08 (binary floating point
+ * stores it as 10.07499…) and -0.5625 becomes -0.563 as in the PAXAFE example. Never returns -0.
+ */
 export function round(value: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  const rounded = (Math.sign(value) * Math.round((Math.abs(value) + Number.EPSILON) * factor)) / factor;
+  const rounded = Math.sign(value) * shift(Math.round(shift(Math.abs(value), decimals)), -decimals);
   return rounded === 0 ? 0 : rounded;
 }
 
@@ -57,9 +65,12 @@ export function accuracyCategory(meters: number | null): AccuracyCategory | null
   return ACCURACY_CATEGORY_LIMITS.find(([, limit]) => meters <= limit)?.[0] ?? 'Low';
 }
 
+const METERS_PER_MILE = 1609.344;
+
 function accuracyMeters(accuracy: TivePayload['Location']['Accuracy']): number | null {
   if (typeof accuracy?.Meters === 'number') return Math.round(accuracy.Meters);
   if (typeof accuracy?.Kilometers === 'number') return Math.round(accuracy.Kilometers * 1000);
+  if (typeof accuracy?.Miles === 'number') return Math.round(accuracy.Miles * METERS_PER_MILE);
   return null;
 }
 

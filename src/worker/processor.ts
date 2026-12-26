@@ -11,7 +11,11 @@ const UNIQUE_VIOLATION = '23505';
 const DUPLICATE_CONSTRAINTS = new Set(['uq_readings_device_ts']);
 const UNRECOVERABLE_CONSTRAINTS = new Set(['uq_devices_uuid', 'uq_readings_uuid']);
 
-export type PersistErrorClass = 'duplicate' | 'unrecoverable' | 'retry';
+// Class 22 (data exception, such as a value out of range or an untranslatable character) and 54000 (program
+// limit, such as an index row too large) fail the same way on every attempt, so retrying only burns time.
+const PERMANENT_CODE = /^(22[0-9A-Z]{3}|54000)$/;
+
+export type PersistErrorClass = 'duplicate' | 'unrecoverable' | 'permanent' | 'retry';
 
 function pgErrorOf(err: unknown): { code?: unknown; constraint?: unknown } {
   // Drizzle wraps driver errors in DrizzleQueryError with the pg error as `cause`.
@@ -21,6 +25,7 @@ function pgErrorOf(err: unknown): { code?: unknown; constraint?: unknown } {
 
 export function classifyPersistError(err: unknown): PersistErrorClass {
   const { code, constraint } = pgErrorOf(err);
+  if (typeof code === 'string' && PERMANENT_CODE.test(code)) return 'permanent';
   if (code !== UNIQUE_VIOLATION || typeof constraint !== 'string') return 'retry';
   if (DUPLICATE_CONSTRAINTS.has(constraint)) return 'duplicate';
   if (UNRECOVERABLE_CONSTRAINTS.has(constraint)) return 'unrecoverable';
@@ -48,13 +53,18 @@ export interface ProcessorDeps {
   persistOverrides?: PersistOverrides;
 }
 
+export type ProcessorJob = Pick<Job<TivePayload>, 'id' | 'data'> & Partial<Pick<Job<TivePayload>, 'attemptsMade' | 'opts'>>;
+
+const isLastAttempt = (job: ProcessorJob) =>
+  job.opts?.attempts !== undefined && (job.attemptsMade ?? 0) + 1 >= job.opts.attempts;
+
 export function createProcessor({ db, logger, persistOverrides }: ProcessorDeps) {
-  return async (job: Pick<Job<TivePayload>, 'id' | 'data'>): Promise<PersistResult> => {
+  return async (job: ProcessorJob): Promise<PersistResult> => {
     const context = { job_id: job.id, device_imei: job.data.DeviceId, timestamp: job.data.EntryTimeEpoch };
 
     // A database error while quarantining propagates and is retried, so the payload is never dropped.
-    const reject = async (reason: string, detail: string): Promise<never> => {
-      await recordQuarantine(db, { stage: 'transform', reason: `${reason}: ${detail}`, body: job.data });
+    const reject = async (reason: string, detail: string, stage: 'transform' | 'dead_letter' = 'transform'): Promise<never> => {
+      await recordQuarantine(db, { stage, reason: `${reason}: ${detail}`, body: job.data });
       throw new UnrecoverableError(reason);
     };
 
@@ -94,6 +104,17 @@ export function createProcessor({ db, logger, persistOverrides }: ProcessorDeps)
         const { constraint } = pgErrorOf(err);
         logger.error({ ...context, constraint }, 'unrecoverable persistence conflict');
         throw new UnrecoverableError(`persist_conflict:${String(constraint)}`);
+      }
+      // Without a dead-letter record the payload would live only in Valkey's failed set, which expires.
+      const { code } = pgErrorOf(err);
+      const codeText = typeof code === 'string' ? code : 'unknown';
+      if (outcome === 'permanent') {
+        logger.error({ ...context, code: codeText }, 'permanent persistence error');
+        return reject('persist_rejected', codeText, 'dead_letter');
+      }
+      if (isLastAttempt(job)) {
+        logger.error({ ...context, code: codeText }, 'retries exhausted');
+        return reject('persist_retries_exhausted', codeText, 'dead_letter');
       }
       throw err;
     }

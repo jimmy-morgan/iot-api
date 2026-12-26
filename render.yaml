@@ -81,7 +81,7 @@ services:
       - key: SENDER_PASSWORD
         generateValue: true
       - key: REQUEST_TIMEOUT_MS
-        value: 10000
+        value: 60000
       # iot-api's dashboard, e.g. https://iot-api-xxxx.onrender.com/admin/queues/queue/tive-webhooks
       - key: QUEUE_DASHBOARD_URL
         sync: false

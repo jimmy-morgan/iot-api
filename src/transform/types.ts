@@ -21,7 +21,7 @@ export interface TivePayload {
     Longitude: number;
     FormattedAddress?: Nullable<string>;
     LocationMethod?: unknown;
-    Accuracy?: Nullable<{ Meters?: Nullable<number>; Kilometers?: Nullable<number> }>;
+    Accuracy?: Nullable<{ Meters?: Nullable<number>; Kilometers?: Nullable<number>; Miles?: Nullable<number> }>;
     WifiAccessPointUsedCount?: Nullable<number>;
   };
 }

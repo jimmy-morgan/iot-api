@@ -99,7 +99,7 @@ export const readingPayloads = pgTable(
   ],
 );
 
-export const QUARANTINE_STAGES = ['validation', 'transform', 'conflict'] as const;
+export const QUARANTINE_STAGES = ['validation', 'transform', 'conflict', 'dead_letter'] as const;
 export type QuarantineStage = (typeof QUARANTINE_STAGES)[number];
 
 // One row per distinct rejected body and stage; a repeat delivery bumps receive_count instead of adding a row.
@@ -114,6 +114,8 @@ export const quarantinedPayloads = pgTable(
     deviceImei: text('device_imei'),
     entryTimeEpoch: bigint('entry_time_epoch', { mode: 'number' }),
     body: jsonb('body').notNull(),
+    // Set when the body had to be changed to be stored (NUL or lone surrogates replaced, deep nesting dropped).
+    bodyAltered: text('body_altered').$type<'sanitized' | 'truncated'>(),
     receiveCount: integer('receive_count').notNull().default(1),
     firstReceivedAt: timestamp('first_received_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     lastReceivedAt: timestamp('last_received_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
@@ -124,7 +126,8 @@ export const quarantinedPayloads = pgTable(
     unique('uq_quarantined_payloads_uuid').on(t.uuid),
     unique('uq_quarantined_payloads_stage_body').on(t.stage, t.bodySha256),
     index('ix_quarantined_payloads_last_received').on(t.lastReceivedAt.desc()),
-    check('ck_quarantined_payloads_stage', sql`${t.stage} IN ('validation', 'transform', 'conflict')`),
+    check('ck_quarantined_payloads_stage', sql`${t.stage} IN ('validation', 'transform', 'conflict', 'dead_letter')`),
+    check('ck_quarantined_payloads_body_altered', sql`${t.bodyAltered} IN ('sanitized', 'truncated')`),
   ],
 );
 

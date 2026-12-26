@@ -56,6 +56,7 @@ beforeAll(async () => {
     concurrency: 2,
     tiveQueue: testApp.queueName,
     quarantineQueue: testApp.quarantineQueueName,
+    statsPrefix: testApp.statsPrefix,
   });
 });
 
@@ -125,6 +126,7 @@ describe('quarantine endpoints', () => {
     const list = await get('/api/quarantine?limit=5');
     expect(list.statusCode).toBe(200);
     expect(list.json().quarantined[0]).toMatchObject({ uuid, device_imei: imei });
+    expect(list.json().quarantined[0]).not.toHaveProperty('body');
 
     const one = await get(`/api/quarantine/${uuid}`);
     expect(one.statusCode).toBe(200);
@@ -173,6 +175,18 @@ describe('quarantine endpoints', () => {
     expect((await get(`/api/quarantine/${uuid}`)).json().reason).toBe(response.json().message);
   });
 
+  it('refuses to replay a body the quarantine had to alter to store it', async () => {
+    const payload = uniquePayload();
+    for (const EntityName of ['Pallet\u0000A', 'Pallet\ud800A']) {
+      const uuid = await recordQuarantine(db, { stage: 'validation', reason: 'x', body: { ...payload, EntityName } });
+      const row = (await get(`/api/quarantine/${uuid}`)).json();
+      expect(row).toMatchObject({ body_altered: 'sanitized', body: { EntityName: 'Pallet\uFFFDA' } });
+      const response = await replay(uuid);
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error).toBe('body_altered');
+    }
+  });
+
   it('refuses to replay a conflict and answers 404 for an unknown uuid', async () => {
     const uuid = await recordQuarantine(db, { stage: 'conflict', reason: 'x', body: uniquePayload() });
     expect((await replay(uuid)).statusCode).toBe(409);
@@ -192,6 +206,8 @@ describe('GET /api/shipments/:shipment_id/readings', () => {
     expect(response.statusCode).toBe(200);
     const { readings } = response.json();
     expect(readings).toHaveLength(3);
+    expect(readings[0].payloads).not.toHaveProperty('tive_payload');
+    expect(readings[0].payloads).toHaveProperty('paxafe_sensor');
     expect(readings.every((reading: { shipment_id: string }) => reading.shipment_id === shipment)).toBe(true);
     expect(readings[0].timestamp).toBeGreaterThanOrEqual(readings[1].timestamp);
   });

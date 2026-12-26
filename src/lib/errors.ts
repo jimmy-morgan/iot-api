@@ -69,7 +69,7 @@ function errorName(status: number): string {
 
 export function errorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
   if (error instanceof ServiceUnavailableError) {
-    request.log.error({ err: error }, 'service unavailable');
+    request.log.error({ err: loggableError(error) }, 'service unavailable');
     return reply.status(503).send({ error: 'service_unavailable' });
   }
   if (error.validation || VALIDATION_CODES.has(error.code)) {
@@ -90,6 +90,22 @@ export function errorHandler(error: FastifyError, request: FastifyRequest, reply
   if (typeof status === 'number' && status >= 400 && status < 500) {
     return reply.status(status).send({ error: errorName(status) });
   }
-  request.log.error({ err: error }, 'unhandled error');
+  request.log.error({ err: loggableError(error) }, 'unhandled error');
   return reply.status(500).send({ error: 'internal_error' });
+}
+
+/**
+ * What may be logged of an error. A Drizzle query error's message holds the SQL and its bound parameters, which are
+ * payload contents (shipments, locations), so a database error is logged by its type and SQLSTATE only.
+ */
+export function loggableError(err: unknown): Record<string, unknown> {
+  if (typeof err !== 'object' || err === null) return { message: String(err) };
+  const cause = (err as { cause?: unknown }).cause;
+  const pg = typeof cause === 'object' && cause !== null && 'code' in cause ? cause : err;
+  const code = (pg as { code?: unknown }).code;
+  const fromDatabase = 'query' in err || 'params' in err || (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code));
+  const type = (err as { constructor?: { name?: string } }).constructor?.name ?? 'Error';
+  if (fromDatabase) return { type, ...(typeof code === 'string' ? { code } : {}) };
+  const { message, stack } = err as { message?: unknown; stack?: unknown };
+  return { type, message, stack, ...(typeof code === 'string' ? { code } : {}) };
 }

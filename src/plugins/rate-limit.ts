@@ -34,6 +34,15 @@ export function webhookRateLimitHook(fastify: FastifyInstance) {
   );
 }
 
+/** Reads and replays get their own bucket per key, so job-status polling can't spend the webhook's quota. */
+export function inspectRateLimitHook(fastify: FastifyInstance) {
+  return rateLimitHook(fastify, (request) =>
+    request.authenticated && request.apiKeyDigest
+      ? `inspect-key:${request.apiKeyDigest.toString('hex')}`
+      : `inspect-ip:${request.ip}`,
+  );
+}
+
 // Runs before Basic auth, so every dashboard request, including a password guess, spends the caller's IP bucket.
 export function queueUiRateLimitHook(fastify: FastifyInstance) {
   return rateLimitHook(fastify, (request) => `queue-ui-ip:${request.ip}`);
@@ -51,5 +60,25 @@ function rateLimitHook(fastify: FastifyInstance, keyGenerator: (request: Fastify
       throw err;
     }
     if (reply.sent) return reply;
+  };
+}
+
+/**
+ * A fixed-window limit kept in this process, for routes that must still answer while Valkey is down (the pipeline
+ * health view). It runs after the key check, so only callers with the key spend it.
+ */
+export function localRateLimitHook(max: number, windowMs: number, now: () => number = Date.now) {
+  let windowStart = now();
+  let used = 0;
+  return async (_request: FastifyRequest, reply: FastifyReply) => {
+    if (now() - windowStart >= windowMs) {
+      windowStart = now();
+      used = 0;
+    }
+    used += 1;
+    if (used > max) {
+      const retryAfter = Math.ceil((windowStart + windowMs - now()) / 1000);
+      return reply.status(429).header('retry-after', String(retryAfter)).send({ error: 'rate_limited' });
+    }
   };
 }

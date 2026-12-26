@@ -1,0 +1,2 @@
+ALTER TABLE "quarantined_payloads" ADD COLUMN "body_altered" text;--> statement-breakpoint
+ALTER TABLE "quarantined_payloads" ADD CONSTRAINT "ck_quarantined_payloads_body_altered" CHECK ("quarantined_payloads"."body_altered" IN ('sanitized', 'truncated'));

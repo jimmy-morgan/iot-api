@@ -73,6 +73,10 @@ const postgresShape = {
   POSTGRES_PASSWORD: nonBlank,
   POSTGRES_DB: nonBlank,
   POSTGRES_SSL: flag,
+  // Server-side limits, so a stalled query or a held row lock is canceled by PostgreSQL rather than holding a
+  // worker or a pool connection; 0 turns a limit off.
+  POSTGRES_STATEMENT_TIMEOUT_MS: integer(0).optional().transform((value) => value ?? 15_000),
+  POSTGRES_LOCK_TIMEOUT_MS: integer(0).optional().transform((value) => value ?? 5_000),
 };
 
 function parse<Shape extends z.ZodRawShape>(shape: Shape, env: Env): Readonly<z.output<z.ZodObject<Shape>>> {

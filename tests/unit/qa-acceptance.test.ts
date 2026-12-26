@@ -267,7 +267,8 @@ describe('TC-20: migration artifacts', () => {
     const journal = JSON.parse(read('drizzle/meta/_journal.json'));
     const tags = journal.entries.map((entry: { tag: string }) => entry.tag);
     expect(tags.length).toBeGreaterThan(0);
-    for (const tag of tags) expect(read(`drizzle/${tag}.sql`)).toContain('CREATE TABLE');
+    expect(read(`drizzle/${tags[0]}.sql`)).toContain('CREATE TABLE');
+    for (const tag of tags) expect(read(`drizzle/${tag}.sql`).trim()).not.toBe('');
 
     const pkg = JSON.parse(read('package.json'));
     expect(pkg.scripts.migrate).toContain('dist/db/migrate.js');

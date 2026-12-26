@@ -166,6 +166,13 @@ describe('toPaxafe', () => {
     expect(location).toMatchObject({ location_accuracy: 1500, location_accuracy_category: 'Low' });
   });
 
+  it('falls back to Accuracy.Miles after Kilometers', () => {
+    const miles = (Accuracy: object) => toPaxafe({ ...minimal, Location: { ...minimal.Location, Accuracy } }).location;
+    expect(miles({ Miles: 1 })).toMatchObject({ location_accuracy: 1609, location_accuracy_category: 'Low' });
+    expect(miles({ Miles: 0.05 })).toMatchObject({ location_accuracy: 80, location_accuracy_category: 'High' });
+    expect(miles({ Kilometers: 2, Miles: 1 }).location_accuracy).toBe(2000);
+  });
+
   it('nulls and flags the sentinel probe readings in the samples', () => {
     expect(toPaxafe(sample('Vaccine Shipment Checkpoint')).metadata).toMatchObject({
       probe_temperature: null,
@@ -206,6 +213,11 @@ describe('round', () => {
     [1.005, 2, 1.01],
     [-0.0001, 2, 0],
     [-100, 2, -100],
+    [10.075, 2, 10.08],
+    [-10.075, 2, -10.08],
+    [2.675, 2, 2.68],
+    [123456.785, 2, 123456.79],
+    [1e-7, 3, 0],
   ])('rounds %d to %d places as %d', (value, decimals, expected) => {
     expect(Object.is(round(value, decimals), expected)).toBe(true);
   });
