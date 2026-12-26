@@ -4,7 +4,7 @@ import type { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadApiConfig, loadMigrateConfig } from '../../src/config/env.js';
 import { createDb } from '../../src/db/client.js';
-import { devices, quarantinedPayloads, readingPayloads, readings } from '../../src/db/schema.js';
+import { devices, providerIdFor, quarantinedPayloads, readingPayloads, readings } from '../../src/db/schema.js';
 import { closeValkeyClient, createValkeyClient, waitUntilReady } from '../../src/lib/valkey.js';
 import { toPaxafe } from '../../src/transform/tive-to-paxafe.js';
 import type { TivePayload } from '../../src/transform/types.js';
@@ -12,7 +12,7 @@ import { validateLocation, validateSensor } from '../../src/validation/paxafe.js
 import { createProcessor } from '../../src/worker/processor.js';
 import { uniquePayload } from '../fixtures/duplicates.js';
 import { testDbEnv } from './global-setup.js';
-import { API_KEY, buildTestApp, jsonHeaders, testApiConfig, type TestApp } from './helpers.js';
+import { API_KEY, buildTestApp, jsonHeaders, providerIdOf, testApiConfig, type TestApp } from './helpers.js';
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -93,7 +93,7 @@ describe('worker stores devices, readings and reading_payloads', () => {
     expect(device).toMatchObject({
       imei: first.DeviceId,
       name: first.DeviceName,
-      provider: 'Tive',
+      providerId: await providerIdOf(db, 'Tive'),
       type: 'Active',
       firstSeenAt: first.EntryTimeEpoch,
       lastSeenAt: second.EntryTimeEpoch,
@@ -161,7 +161,7 @@ describe('worker stores devices, readings and reading_payloads', () => {
     const { device, readings: stored } = await rowsFor(newer.DeviceId);
     expect(device).toMatchObject({
       name: 'QA-NEWER',
-      provider: 'Tive',
+      providerId: await providerIdOf(db, 'Tive'),
       type: 'Active',
       lastSeenAt: newer.EntryTimeEpoch,
       firstSeenAt: older.EntryTimeEpoch,
@@ -265,7 +265,7 @@ describe('worker stores devices, readings and reading_payloads', () => {
       db.insert(devices).values({
         imei: uniquePayload().DeviceId,
         name: 'n'.repeat(256),
-        provider: 'Tive',
+        providerId: providerIdFor('Tive'),
         type: 'Active',
         firstSeenAt: 1,
         lastSeenAt: 1,
@@ -276,6 +276,43 @@ describe('worker stores devices, readings and reading_payloads', () => {
       sql`SELECT indexdef FROM pg_indexes WHERE tablename = 'readings' AND indexname = 'ix_readings_location'`,
     );
     expect(index.rows[0]?.indexdef).toMatch(/USING gist \(location\)/);
+  });
+
+  it('readings.location_source and location_accuracy_category accept only the PAXAFE values, or null', async () => {
+    const [device] = await db
+      .insert(devices)
+      .values({ imei: uniquePayload().DeviceId, name: 'checks', providerId: providerIdFor('Tive'), type: 'Active', firstSeenAt: 1, lastSeenAt: 1 })
+      .returning({ id: devices.id });
+    const reading = (timestamp: number, values: Partial<typeof readings.$inferInsert>) =>
+      db.insert(readings).values({ deviceId: device!.id, timestamp, ...values });
+
+    await expect(reading(1, { locationSource: 'Bluetooth' })).rejects.toMatchObject({
+      cause: { constraint: 'ck_readings_location_source' },
+    });
+    await expect(reading(2, { locationAccuracyCategory: 'Exact' })).rejects.toMatchObject({
+      cause: { constraint: 'ck_readings_location_accuracy_category' },
+    });
+    await expect(reading(3, { locationSource: 'WiFi', locationAccuracyCategory: 'Medium' })).resolves.toBeDefined();
+    await expect(reading(4, { locationSource: null, locationAccuracyCategory: null })).resolves.toBeDefined();
+  });
+
+  it('devices.type accepts only the PAXAFE device types, and the provider must be one in the providers table', async () => {
+    const device = (values: { type?: string; providerId?: ReturnType<typeof providerIdFor> }) =>
+      db.insert(devices).values({
+        imei: uniquePayload().DeviceId,
+        name: 'lookup',
+        providerId: providerIdFor('Tive'),
+        type: 'Active',
+        firstSeenAt: 1,
+        lastSeenAt: 1,
+        ...values,
+      });
+
+    await expect(device({ type: 'Drone' })).rejects.toMatchObject({ cause: { constraint: 'ck_devices_type' } });
+    await expect(device({ providerId: providerIdFor('Acme') })).rejects.toMatchObject({
+      cause: { code: '23502', column: 'provider_id' },
+    });
+    await expect(device({ type: 'ELD', providerId: providerIdFor('Elpro') })).resolves.toBeDefined();
   });
 
   it('TC-8: a failing payloads insert rolls back the reading and the device change, and the job is dead-lettered', async () => {

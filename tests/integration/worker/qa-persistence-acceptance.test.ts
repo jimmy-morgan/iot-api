@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadMigrateConfig } from '../../../src/config/env.js';
 import { createDb } from '../../../src/db/client.js';
 import { devices, readings } from '../../../src/db/schema.js';
+import { providerIdOf } from '../helpers.js';
 import type { TivePayload } from '../../../src/transform/types.js';
 import type { PersistOverrides } from '../../../src/worker/persist.js';
 import { createProcessor } from '../../../src/worker/processor.js';
@@ -64,7 +65,7 @@ describe('worker persistence acceptance', () => {
     expect(device).toMatchObject({
       imei: payload.DeviceId,
       name: 'B234567',
-      provider: 'Tive',
+      providerId: await providerIdOf(db, 'Tive'),
       type: 'Active',
       firstSeenAt: 1739302046000,
       lastSeenAt: 1739302046000,
@@ -99,6 +100,10 @@ describe('worker persistence acceptance', () => {
         'uq_devices_uuid',
         'uq_devices_imei',
         'ck_devices_name_length',
+        'ck_devices_type',
+        'fk_devices_provider_id',
+        'ck_readings_location_source',
+        'ck_readings_location_accuracy_category',
         'uq_readings_uuid',
         'uq_readings_device_ts',
         'fk_readings_device_id',

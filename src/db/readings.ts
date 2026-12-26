@@ -1,7 +1,7 @@
 import { desc, eq, sql, type SQL } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { query } from './query.js';
-import { devices, readingPayloads, readings } from './schema.js';
+import { devices, providers, readingPayloads, readings } from './schema.js';
 
 const readingFields = {
   uuid: readings.uuid,
@@ -31,7 +31,7 @@ const readingFields = {
     uuid: devices.uuid,
     imei: devices.imei,
     name: devices.name,
-    provider: devices.provider,
+    provider: providers.code,
     type: devices.type,
     first_seen_at: devices.firstSeenAt,
     last_seen_at: devices.lastSeenAt,
@@ -55,6 +55,7 @@ function selectReadings(db: Db, where: SQL | undefined, orderBy: SQL, limit: num
     .select(readingFieldsWithTive)
     .from(readings)
     .innerJoin(devices, eq(devices.id, readings.deviceId))
+    .innerJoin(providers, eq(providers.id, devices.providerId))
     .leftJoin(readingPayloads, eq(readingPayloads.readingId, readings.id))
     .where(where)
     .orderBy(orderBy)
@@ -71,6 +72,7 @@ function selectSummaries(db: Db, where: SQL | undefined, orderBy: SQL, limit: nu
     .select(readingFields)
     .from(readings)
     .innerJoin(devices, eq(devices.id, readings.deviceId))
+    .innerJoin(providers, eq(providers.id, devices.providerId))
     .leftJoin(readingPayloads, eq(readingPayloads.readingId, readings.id))
     .where(where)
     .orderBy(orderBy)

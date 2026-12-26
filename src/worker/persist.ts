@@ -2,7 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Db, Transaction } from '../db/client.js';
 import { recordQuarantine } from '../db/quarantine.js';
-import { devices, readingPayloads, readings, type NewDevice, type NewReading } from '../db/schema.js';
+import { devices, providerIdFor, readingPayloads, readings, type NewDevice, type NewReading } from '../db/schema.js';
 import type { PaxafeLocation, PaxafeSensor, TivePayload } from '../transform/types.js';
 
 export interface PersistInput {
@@ -59,15 +59,18 @@ async function resolveExisting(
 
 export function persistReading(db: Db, input: PersistInput, overrides: PersistOverrides = {}): Promise<PersistResult> {
   return db.transaction(async (tx) => {
+    const { provider, ...device } = input.device;
+    // The PAXAFE validation before this only lets through the providers migration 0003 seeds.
+    const providerId = providerIdFor(provider);
     // No WHERE on DO UPDATE, so RETURNING yields the device for out-of-order and duplicate readings too.
-    const [device] = await tx
+    const [stored] = await tx
       .insert(devices)
-      .values({ ...input.device, uuid: overrides.deviceUuid })
+      .values({ ...device, providerId, uuid: overrides.deviceUuid })
       .onConflictDoUpdate({
         target: devices.imei,
         set: {
           name: fromNewerReading(devices.name),
-          provider: fromNewerReading(devices.provider),
+          providerId: fromNewerReading(devices.providerId),
           type: fromNewerReading(devices.type),
           lastSeenAt: fromNewerReading(devices.lastSeenAt),
           firstSeenAt: sql`LEAST(${devices.firstSeenAt}, excluded.first_seen_at)`,
@@ -77,12 +80,12 @@ export function persistReading(db: Db, input: PersistInput, overrides: PersistOv
 
     const [reading] = await tx
       .insert(readings)
-      .values({ ...input.reading, deviceId: device!.id, uuid: overrides.readingUuid })
+      .values({ ...input.reading, deviceId: stored!.id, uuid: overrides.readingUuid })
       .onConflictDoNothing({ target: [readings.deviceId, readings.timestamp] })
       .returning({ id: readings.id, uuid: readings.uuid });
-    if (!reading) return resolveExisting(tx, device!.id, input);
+    if (!reading) return resolveExisting(tx, stored!.id, input);
 
     await tx.insert(readingPayloads).values({ readingId: reading.id, ...input.payloads });
-    return { status: 'stored', device_uuid: device!.uuid, reading_uuid: reading.uuid } as const;
+    return { status: 'stored', device_uuid: stored!.uuid, reading_uuid: reading.uuid } as const;
   });
 }

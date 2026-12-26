@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { buildApp, type AppDeps } from '../../src/app.js';
 import { loadApiConfig } from '../../src/config/env.js';
+import type { Db } from '../../src/db/client.js';
+import { providers } from '../../src/db/schema.js';
 import { waitUntilReady } from '../../src/lib/valkey.js';
 import { testDbEnv } from './global-setup.js';
 
@@ -85,4 +88,11 @@ export async function buildTestApp(
 
 export function jsonHeaders(extra: Record<string, string> = {}) {
   return { 'content-type': 'application/json', 'x-api-key': API_KEY, ...extra };
+}
+
+/** The id migration 0003 gave a provider code, to compare with `devices.provider_id`. */
+export async function providerIdOf(db: Db, code: string): Promise<number> {
+  const [row] = await db.select({ id: providers.id }).from(providers).where(eq(providers.code, code));
+  if (!row) throw new Error(`no provider ${code}`);
+  return row.id;
 }

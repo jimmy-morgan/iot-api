@@ -10,6 +10,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  smallint,
   text,
   timestamp,
   unique,
@@ -22,6 +23,25 @@ const geography = customType<{ data: unknown; driverData: string }>({
   dataType: () => 'geography(Point, 4326)',
 });
 
+// The PAXAFE schemas' provider enum, seeded by migration 0003. A new provider is a row, not a schema change.
+export const PROVIDER_CODES = ['Paxafe', 'Tive', 'TagnTrac', 'Others', 'Elpro', 'kn', 'peli', 'tempmate'] as const;
+
+export const providers = pgTable(
+  'providers',
+  {
+    id: smallint('id').primaryKey().generatedAlwaysAsIdentity(),
+    code: text('code').notNull(),
+  },
+  (t) => [unique('uq_providers_code').on(t.code)],
+);
+
+/** `provider_id` for a code, as a subquery; an unknown code yields null and fails the NOT NULL. */
+export const providerIdFor = (code: string) =>
+  sql<number>`(SELECT ${providers.id} FROM ${providers} WHERE ${providers.code} = ${code})`;
+
+// The PAXAFE schemas' device type enum; text plus CHECK, like the readings' value checks.
+export const DEVICE_TYPES = ['Passive', 'Active', 'ELD', 'AIS', 'ADS'] as const;
+
 export const devices = pgTable(
   'devices',
   {
@@ -29,7 +49,7 @@ export const devices = pgTable(
     uuid: uuid('uuid').notNull().default(sql`uuidv7()`),
     imei: text('imei').notNull(),
     name: text('name').notNull(),
-    provider: text('provider').notNull(),
+    providerId: smallint('provider_id').notNull(),
     type: text('type').notNull(),
     firstSeenAt: bigint('first_seen_at', { mode: 'number' }).notNull(),
     lastSeenAt: bigint('last_seen_at', { mode: 'number' }).notNull(),
@@ -37,7 +57,10 @@ export const devices = pgTable(
   (t) => [
     unique('uq_devices_uuid').on(t.uuid),
     unique('uq_devices_imei').on(t.imei),
+    foreignKey({ name: 'fk_devices_provider_id', columns: [t.providerId], foreignColumns: [providers.id] }),
+    index('ix_devices_provider_id').on(t.providerId),
     check('ck_devices_name_length', sql`char_length(${t.name}) <= 255`),
+    check('ck_devices_type', sql`${t.type} IN ('Passive', 'Active', 'ELD', 'AIS', 'ADS')`),
   ],
 );
 
@@ -79,6 +102,9 @@ export const readings = pgTable(
     index('ix_readings_location').using('gist', t.location),
     index('ix_readings_shipment_ts').on(t.shipmentId, t.timestamp).where(sql`${t.shipmentId} IS NOT NULL`),
     index('ix_readings_account_ts').on(t.accountId, t.timestamp).where(sql`${t.accountId} IS NOT NULL`),
+    // text plus CHECK rather than enum types: a value added later is one constraint swap, not ALTER TYPE.
+    check('ck_readings_location_source', sql`${t.locationSource} IN ('GPS', 'WiFi', 'Cellular')`),
+    check('ck_readings_location_accuracy_category', sql`${t.locationAccuracyCategory} IN ('High', 'Medium', 'Low')`),
   ],
 );
 
@@ -131,6 +157,7 @@ export const quarantinedPayloads = pgTable(
   ],
 );
 
-export type NewDevice = typeof devices.$inferInsert;
+/** A device as the transform describes it: the provider by its code, resolved to `provider_id` on insert. */
+export type NewDevice = Omit<typeof devices.$inferInsert, 'providerId'> & { provider: string };
 export type NewReading = typeof readings.$inferInsert;
 export type NewReadingPayloads = typeof readingPayloads.$inferInsert;

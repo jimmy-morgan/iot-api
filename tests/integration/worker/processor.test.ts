@@ -4,7 +4,8 @@ import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadMigrateConfig } from '../../../src/config/env.js';
 import { createDb } from '../../../src/db/client.js';
-import { devices, quarantinedPayloads, readingPayloads, readings } from '../../../src/db/schema.js';
+import { providerIdOf } from '../helpers.js';
+import { devices, providerIdFor, quarantinedPayloads, readingPayloads, readings } from '../../../src/db/schema.js';
 import { toPaxafe } from '../../../src/transform/tive-to-paxafe.js';
 import type { TivePayload } from '../../../src/transform/types.js';
 import { validateLocation, validateSensor } from '../../../src/validation/paxafe.js';
@@ -80,7 +81,7 @@ describe('worker processor with PostgreSQL', () => {
     expect(device).toMatchObject({
       imei: payload.DeviceId,
       name: 'A571992',
-      provider: 'Tive',
+      providerId: await providerIdOf(db, 'Tive'),
       type: 'Active',
       firstSeenAt: payload.EntryTimeEpoch,
       lastSeenAt: payload.EntryTimeEpoch,
@@ -298,7 +299,7 @@ describe('worker processor with PostgreSQL', () => {
       db.insert(devices).values({
         imei: uniquePayload().DeviceId,
         name: 'A'.repeat(256),
-        provider: 'Tive',
+        providerId: providerIdFor('Tive'),
         type: 'Active',
         firstSeenAt: 1,
         lastSeenAt: 1,
