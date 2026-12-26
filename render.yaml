@@ -16,8 +16,10 @@ services:
         value: 3000
       # One hop: request.ip is the address Render's proxy appended, not a client-supplied X-Forwarded-For.
       # Confirm on the deployed service that sending your own X-Forwarded-For doesn't change it.
+      # Render adds three hops (a local proxy, its internal load balancer and a Cloudflare edge) and keeps whatever
+      # X-Forwarded-For the client sent in front of them, so the client is the third hop from the socket.
       - key: TRUST_PROXY
-        value: "1"
+        value: "3"
       - key: TIVE_API_KEY
         generateValue: true
       - key: POSTGRES_HOST
